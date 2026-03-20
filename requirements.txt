@@ -1,0 +1,24 @@
+# Supply Chain Analytics Dashboard - Dependencies
+
+# Data processing
+pandas>=2.0.0
+numpy>=1.24.0
+sqlalchemy>=2.0.0
+
+# Visualization & Dashboard
+plotly>=5.15.0
+dash>=2.14.0
+dash-bootstrap-components>=1.5.0
+seaborn>=0.12.0
+matplotlib>=3.7.0
+
+# Forecasting
+statsmodels>=0.14.0
+prophet>=1.1.4
+
+# Optimization
+scipy>=1.11.0
+
+# Utilities
+tqdm>=4.65.0
+openpyxl>=3.1.0

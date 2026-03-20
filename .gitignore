@@ -1,0 +1,40 @@
+# Data files
+data/*.csv
+data/*.xlsx
+data/*.json
+data/*.zip
+
+# Results
+results/*.png
+results/*.html
+results/*.csv
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# Virtual environments
+venv/
+env/
+.env
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Jupyter
+.ipynb_checkpoints/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Dash
+.dash_*
