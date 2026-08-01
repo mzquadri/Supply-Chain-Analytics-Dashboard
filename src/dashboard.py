@@ -397,13 +397,10 @@ def create_dash_app(data_path: str = "data/processed_supply_chain.csv"):
         )
         raise
 
-    from .kpi_engine import compute_overview_kpis, compute_shipping_kpis
-    from .supplier_scoring import (
-        aggregate_supplier_metrics,
-        compute_supplier_scores,
-        prepare_radar_data,
-    )
-    from .inventory_optimizer import analyze_inventory
+    try:
+        from .kpi_engine import compute_overview_kpis
+    except ImportError:  # Supports direct execution: python src/dashboard.py
+        from kpi_engine import compute_overview_kpis
 
     # Load data
     df = pd.read_csv(data_path, parse_dates=["order date (DateOrders)"])

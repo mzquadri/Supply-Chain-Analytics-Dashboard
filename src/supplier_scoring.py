@@ -94,7 +94,10 @@ def aggregate_supplier_metrics(df: pd.DataFrame) -> pd.DataFrame:
     agg["on_time_rate"] = agg["on_time_count"] / (
         agg["on_time_count"] + agg["late_count"]
     )
-    agg["defect_rate"] = 1 - agg["on_time_rate"]  # Proxy: late = defective
+    # The source data has no supplier-quality or defect field. Keep this
+    # operational proxy separate from quality terminology to avoid treating
+    # delayed deliveries as product defects.
+    agg["late_delivery_rate"] = 1 - agg["on_time_rate"]
     agg["cost_variance"] = (agg["avg_lead_time"] - agg["scheduled_lead_time"]) / agg[
         "scheduled_lead_time"
     ]
@@ -131,8 +134,8 @@ def score_delivery_reliability(metrics_df: pd.DataFrame) -> pd.Series:
 
 
 def score_quality(metrics_df: pd.DataFrame) -> pd.Series:
-    """Score based on defect rate (lower is better)."""
-    return _normalize(metrics_df["defect_rate"], higher_is_better=False)
+    """Score the late-delivery proxy; this is not a product-quality measure."""
+    return _normalize(metrics_df["late_delivery_rate"], higher_is_better=False)
 
 
 def score_cost_efficiency(metrics_df: pd.DataFrame) -> pd.Series:
@@ -201,8 +204,8 @@ def _flag_risks(row: pd.Series) -> list:
     elif row.get("on_time_rate", 1) < 0.7:
         flags.append("WARNING: On-time rate < 70%")
 
-    if row.get("defect_rate", 0) > 0.3:
-        flags.append("HIGH defect/late rate")
+    if row.get("late_delivery_rate", 0) > 0.3:
+        flags.append("HIGH late-delivery rate")
 
     if row.get("cost_variance", 0) > 0.5:
         flags.append("Cost variance > 50%")

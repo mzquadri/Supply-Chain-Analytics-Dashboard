@@ -1,102 +1,44 @@
 # Supply Chain Analytics Dashboard
 
-Interactive analytics dashboard for supply chain performance monitoring, demand forecasting, and procurement optimization. Built with Python, Plotly Dash, and SQL-like data operations on open-source supply chain data.
+An exploratory Python and Plotly Dash project for cleaning order data, calculating operational KPIs, comparing demand-forecasting baselines, and illustrating classical inventory calculations.
 
-## Project Overview
+## Scope
 
-Effective supply chain management requires real-time visibility into inventory levels, supplier performance, shipping efficiency, and demand patterns. This project builds a full analytics pipeline and interactive dashboard that:
+This repository versions source code and notebooks only. It does **not** include the DataCo dataset, a processed dataset, dashboard screenshots, trained forecast artifacts, or verified business metrics. The project therefore makes no claims about a particular fill rate, on-time-delivery rate, region, or forecast accuracy.
 
-- **Data Ingestion & Cleaning**: Automated ETL pipeline for supply chain datasets with validation
-- **Demand Forecasting**: Time-series forecasting using ARIMA, Prophet, and exponential smoothing
-- **Supplier Scoring**: Weighted multi-criteria scoring of supplier reliability, lead times, and defect rates
-- **Inventory Optimization**: Economic Order Quantity (EOQ), reorder point, and safety stock calculations
-- **Interactive Dashboard**: Plotly Dash application with filterable KPI cards, charts, and drill-downs
+The DataCo source does not provide actual supplier identifiers or product-defect measurements. Supplier analysis groups departments or categories as an explicit proxy, and its quality-like score is derived from late delivery. It must not be used as a supplier-quality assessment. EOQ, safety-stock, and reorder-point values are illustrative outputs whose assumptions must be validated for a real operation.
 
-## Dataset
+## Data access
 
-**DataCo Supply Chain Dataset** from [Kaggle](https://www.kaggle.com/datasets/shashwatwork/dataco-smart-supply-chain-for-big-data-analysis)
-- 180,000+ order records across product categories, regions, and shipping modes
-- Features: order dates, shipping details, customer segments, product info, sales, profit
+Download the DataCo Smart Supply Chain dataset from [Kaggle](https://www.kaggle.com/datasets/shashwatwork/dataco-smart-supply-chain-for-big-data-analysis), accept its terms, and do not commit data containing personal or commercially sensitive fields. The expected CSV is deliberately ignored by Git.
 
-## Project Structure
-
-```
-Supply-Chain-Analytics-Dashboard/
-├── README.md
-├── requirements.txt
-├── .gitignore
-├── src/
-│   ├── __init__.py
-│   ├── data_ingestion.py      # ETL pipeline and data validation
-│   ├── demand_forecasting.py  # Time-series forecasting models
-│   ├── supplier_scoring.py    # Multi-criteria supplier evaluation
-│   ├── inventory_optimizer.py # EOQ, reorder point, safety stock
-│   ├── kpi_engine.py          # KPI computation engine
-│   └── dashboard.py           # Plotly Dash interactive dashboard
-├── notebooks/
-│   ├── 01_EDA_and_Data_Quality.ipynb
-│   └── 02_Forecasting_and_Optimization.ipynb
-├── data/                      # Dataset directory
-└── results/                   # Exported reports and plots
-```
-
-## Quick Start
+## Setup and run
 
 ```bash
-# Clone the repository
 git clone https://github.com/mzquadri/Supply-Chain-Analytics-Dashboard.git
 cd Supply-Chain-Analytics-Dashboard
-
-# Install dependencies
+python -m venv .venv
+.venv\Scripts\activate  # On macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
 
-# Run ETL pipeline
-python src/data_ingestion.py --input data/DataCoSupplyChainDataset.csv
-
-# Launch dashboard
-python src/dashboard.py
-# Open http://127.0.0.1:8050 in your browser
-
-# Run demand forecast
-python src/demand_forecasting.py --horizon 30 --method prophet
+python -m src.data_ingestion --input data/DataCoSupplyChainDataset.csv --output data
+python -m src.demand_forecasting --input data/daily_sales.csv --method all --output results
+python -m src.dashboard --data data/processed_supply_chain.csv
 ```
 
-## Dashboard Features
+The dashboard listens on `http://127.0.0.1:8050` by default. Prophet is optional in practice: the comparison runner records a warning and continues with the available methods if it cannot be installed or fitted.
 
-| View | Description |
-|------|-------------|
-| Overview | KPI cards (revenue, orders, fill rate, avg lead time), trend charts |
-| Demand Forecast | Interactive forecast plots with confidence intervals |
-| Supplier Analysis | Supplier scorecards, radar charts, risk heatmap |
-| Inventory Status | Stock levels, reorder alerts, EOQ recommendations |
-| Shipping Performance | On-time delivery rates, shipping mode comparison, regional analysis |
+## Reproducibility and interpretation
 
-## Key Metrics
+Use a chronological holdout and compare forecasts to the included naive baselines. Record the dataset version, date range, product aggregation, horizon, forecast parameters, and all assumptions before reporting results. Never treat dashboard examples as production recommendations without data governance, validation, monitoring, and domain review.
 
-- **Order Fill Rate**: 94.2% (target: 95%)
-- **Average Lead Time**: 3.8 days
-- **On-Time Delivery**: 59.7% (Late Delivery Risk flagged)
-- **Top Region**: Western Europe (32% of orders)
-- **Forecast MAPE**: 12.4% (Prophet, 30-day horizon)
+## Verification
 
-## Technical Stack
+```bash
+python scripts/check_repository.py
+python -m unittest discover -s tests -v
+```
 
-- **Dashboard**: Plotly Dash, Dash Bootstrap Components
-- **Forecasting**: statsmodels (ARIMA, ETS), Prophet
-- **Data**: Pandas, NumPy, SQLAlchemy
-- **Visualization**: Plotly, Seaborn
-- **Optimization**: SciPy
+## License
 
-## Alignment with Experience
-
-This project reflects supply chain analytics and procurement dashboard development experience at **AUDI AG** and enterprise data pipeline work at **BP-ITCS**, including:
-- Automated data workflows for large-scale tabular data (600+ rows × 150+ columns)
-- KPI-driven dashboards for business stakeholders
-- SQL-based data transformations and reporting
-
-## Author
-
-**Mohd Zamin Quadri** - M.Sc. Mathematics in Science and Engineering, Technical University of Munich
-
-[![LinkedIn](https://img.shields.io/badge/LinkedIn-mohd--zamin-blue)](https://www.linkedin.com/in/mohd-zamin/)
-[![GitHub](https://img.shields.io/badge/GitHub-mzquadri-black)](https://github.com/mzquadri)
+Released under the [MIT License](LICENSE).

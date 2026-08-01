@@ -319,10 +319,17 @@ def compare_models(
     date_col: str = "date",
     value_col: str = "total_sales",
     test_size: float = 0.2,
+    horizon: Optional[int] = None,
 ) -> pd.DataFrame:
     """Run all models and compare on held-out test set."""
-    train_df, test_df = temporal_train_test_split(df, date_col, value_col, test_size)
-    horizon = len(test_df)
+    if horizon is not None:
+        if horizon <= 0 or horizon >= len(df):
+            raise ValueError("horizon must be positive and smaller than the dataset")
+        ordered = df.sort_values(date_col).reset_index(drop=True)
+        train_df, test_df = ordered.iloc[:-horizon].copy(), ordered.iloc[-horizon:].copy()
+    else:
+        train_df, test_df = temporal_train_test_split(df, date_col, value_col, test_size)
+        horizon = len(test_df)
     actual = test_df[value_col].values
 
     results = []
