@@ -1,12 +1,16 @@
 # Supply Chain Analytics Dashboard
 
-An exploratory Python and Plotly Dash project for cleaning order data, calculating operational KPIs, comparing demand-forecasting baselines, and illustrating classical inventory calculations.
+A supply chain produces thousands of orders a day, and buried in that noise are the questions a manager actually cares about: what will demand look like next month, which suppliers are dependable, and how much stock should the warehouse really hold. This project answers those questions in one place. It cleans order data, calculates operational KPIs, compares demand-forecasting baselines, and illustrates the classical inventory calculations that keep shelves full without over-ordering, all inside a single Plotly Dash dashboard.
 
 ## Scope
 
 This repository versions source code and notebooks only. It does **not** include the DataCo dataset, a processed dataset, dashboard screenshots, trained forecast artifacts, or verified business metrics. The project therefore makes no claims about a particular fill rate, on-time-delivery rate, region, or forecast accuracy.
 
 The DataCo source does not provide actual supplier identifiers or product-defect measurements. Supplier analysis groups departments or categories as an explicit proxy, and its quality-like score is derived from late delivery. It must not be used as a supplier-quality assessment. EOQ, safety-stock, and reorder-point values are illustrative outputs whose assumptions must be validated for a real operation.
+
+## Pipeline
+
+![Supply chain analytics pipeline](docs/diagrams/pipeline.svg)
 
 ## Data access
 
