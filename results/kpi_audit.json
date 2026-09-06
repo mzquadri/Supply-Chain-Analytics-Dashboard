@@ -1,0 +1,257 @@
+{
+  "generated_utc": "2026-09-06T22:50:23Z",
+  "source_rows": 24155,
+  "source_orders": 12000,
+  "lines_per_order": 2.0129,
+  "order_level_columns": [
+    "Type",
+    "Days for shipping (real)",
+    "Days for shipment (scheduled)",
+    "Delivery Status",
+    "Late_delivery_risk",
+    "Customer City",
+    "Customer Country",
+    "Customer Id",
+    "Customer Segment",
+    "Customer State",
+    "Customer Zipcode",
+    "Market",
+    "Order City",
+    "Order Country",
+    "Order Customer Id",
+    "order date (DateOrders)",
+    "Order Region",
+    "Order State",
+    "Order Status",
+    "Product Status",
+    "shipping date (DateOrders)",
+    "Shipping Mode",
+    "Order Profit Per Order"
+  ],
+  "item_level_columns": [
+    "Benefit per order",
+    "Sales per customer",
+    "Category Id",
+    "Category Name",
+    "Department Id",
+    "Department Name",
+    "Order Item Discount",
+    "Order Item Discount Rate",
+    "Order Item Product Price",
+    "Order Item Profit Ratio",
+    "Order Item Quantity",
+    "Sales",
+    "Order Item Total",
+    "Product Card Id",
+    "Product Category Id",
+    "Product Name",
+    "Product Price"
+  ],
+  "grain_evidence": [
+    {
+      "column": "Order Profit Per Order",
+      "grain": "order",
+      "safe_to_sum_over_rows": false,
+      "sum_over_rows": 2765315.21,
+      "sum_over_orders": 1037872.33,
+      "inflation": 2.6644
+    },
+    {
+      "column": "Sales",
+      "grain": "item",
+      "safe_to_sum_over_rows": true
+    },
+    {
+      "column": "Days for shipping (real)",
+      "grain": "order",
+      "safe_to_sum_over_rows": false,
+      "sum_over_rows": 82619.0,
+      "sum_over_orders": 41027.0,
+      "inflation": 2.0138
+    },
+    {
+      "column": "Late_delivery_risk",
+      "grain": "order",
+      "safe_to_sum_over_rows": false,
+      "sum_over_rows": 10508.0,
+      "sum_over_orders": 5233.0,
+      "inflation": 2.008
+    }
+  ],
+  "tolerance": 1e-06,
+  "reconciliation": [
+    {
+      "kpi": "average_delay_days",
+      "previous": null,
+      "current": 0.458,
+      "independent": 0.458,
+      "agrees": true,
+      "correction": null
+    },
+    {
+      "kpi": "average_lead_time_days",
+      "previous": 3.42,
+      "current": 3.421,
+      "independent": 3.421,
+      "agrees": true,
+      "correction": 0.001
+    },
+    {
+      "kpi": "average_order_value",
+      "previous": 814.88,
+      "current": 814.88,
+      "independent": 814.88,
+      "agrees": true,
+      "correction": 0.0
+    },
+    {
+      "kpi": "average_scheduled_days",
+      "previous": null,
+      "current": 2.963,
+      "independent": 2.963,
+      "agrees": true,
+      "correction": null
+    },
+    {
+      "kpi": "cancellation_rate",
+      "previous": 0.1077,
+      "current": 0.0771,
+      "independent": 0.0771,
+      "agrees": true,
+      "correction": -0.0306
+    },
+    {
+      "kpi": "customers",
+      "previous": null,
+      "current": 3793,
+      "independent": 3793,
+      "agrees": true,
+      "correction": null
+    },
+    {
+      "kpi": "discount_rate",
+      "previous": null,
+      "current": 0.0655,
+      "independent": 0.0655,
+      "agrees": true,
+      "correction": null
+    },
+    {
+      "kpi": "early_rate",
+      "previous": null,
+      "current": 0.207,
+      "independent": 0.207,
+      "agrees": true,
+      "correction": null
+    },
+    {
+      "kpi": "first_order",
+      "previous": null,
+      "current": null,
+      "independent": "2015-01-01",
+      "agrees": null,
+      "correction": null
+    },
+    {
+      "kpi": "gross_revenue",
+      "previous": 9778529.64,
+      "current": 9778529.64,
+      "independent": 9778529.64,
+      "agrees": true,
+      "correction": 0.0
+    },
+    {
+      "kpi": "last_order",
+      "previous": null,
+      "current": null,
+      "independent": "2017-12-30",
+      "agrees": null,
+      "correction": null
+    },
+    {
+      "kpi": "late_rate",
+      "previous": null,
+      "current": 0.4231,
+      "independent": 0.4231,
+      "agrees": true,
+      "correction": null
+    },
+    {
+      "kpi": "late_risk_flag_rate",
+      "previous": null,
+      "current": 0.4361,
+      "independent": 0.4361,
+      "agrees": true,
+      "correction": null
+    },
+    {
+      "kpi": "lines_per_order",
+      "previous": null,
+      "current": 2.013,
+      "independent": 2.013,
+      "agrees": true,
+      "correction": null
+    },
+    {
+      "kpi": "net_revenue",
+      "previous": null,
+      "current": 9137931.0,
+      "independent": 9137931.0,
+      "agrees": true,
+      "correction": null
+    },
+    {
+      "kpi": "on_time_rate",
+      "previous": 0.565,
+      "current": 0.5769,
+      "independent": 0.5769,
+      "agrees": true,
+      "correction": 0.0119
+    },
+    {
+      "kpi": "order_lines",
+      "previous": null,
+      "current": 24155,
+      "independent": 24155,
+      "agrees": true,
+      "correction": null
+    },
+    {
+      "kpi": "orders",
+      "previous": null,
+      "current": 12000,
+      "independent": 12000,
+      "agrees": true,
+      "correction": null
+    },
+    {
+      "kpi": "profit_margin",
+      "previous": 0.2828,
+      "current": 0.1061,
+      "independent": 0.1061,
+      "agrees": true,
+      "correction": -0.1767
+    },
+    {
+      "kpi": "shipped_order_rate",
+      "previous": 0.8923,
+      "current": 0.9229,
+      "independent": 0.9229,
+      "agrees": true,
+      "correction": 0.0306
+    },
+    {
+      "kpi": "total_profit",
+      "previous": 2765315.21,
+      "current": 1037872.33,
+      "independent": 1037872.33,
+      "agrees": true,
+      "correction": -1727442.88
+    }
+  ],
+  "disagreements": [],
+  "coverage": {
+    "kpis_reported": 19,
+    "kpis_independently_recomputed": 19
+  }
+}
