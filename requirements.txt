@@ -1,24 +1,25 @@
-# Supply Chain Analytics Dashboard - Dependencies
+# Supply chain analytics dashboard, dependencies
 
-# Data processing
-pandas>=2.0.0
+# Analysis
 numpy>=1.24.0
-sqlalchemy>=2.0.0
+pandas>=2.0.0
+scipy>=1.11.0
 
-# Visualization & Dashboard
+# Dashboard
 plotly>=5.15.0
 dash>=2.14.0
 dash-bootstrap-components>=1.5.0
-seaborn>=0.12.0
-matplotlib>=3.7.0
 
-# Forecasting
+# Forecasting. Prophet is optional: the comparison records that it could not
+# be imported and continues with the remaining methods.
 statsmodels>=0.14.0
-prophet>=1.1.4
 
-# Optimization
-scipy>=1.11.0
+# Static export of the README figures. Only needed by
+# scripts/generate_figures.py, not by the dashboard.
+kaleido>=0.2.1
 
-# Utilities
-tqdm>=4.65.0
-openpyxl>=3.1.0
+# Notebook execution in scripts/run_notebooks.py. Optional: the script says so
+# and exits cleanly if they are absent.
+nbformat>=5.9.0
+nbclient>=0.9.0
+ipykernel>=6.25.0

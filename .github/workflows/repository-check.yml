@@ -3,15 +3,66 @@ name: Repository check
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 jobs:
-  verify:
+  check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
-      - run: pip install numpy pandas scipy statsmodels
-      - run: python scripts/check_repository.py
-      - run: python -m unittest discover -s tests -v
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install ruff
+
+      - name: Lint
+        run: ruff check .
+
+      # data/*.csv is gitignored, so the fixture is rebuilt from its seed on a
+      # clean checkout. Everything below depends on that being deterministic.
+      - name: Build the fixture
+        run: python -m src.sample_data --orders 12000 --output data
+
+      # The reconciliation. Exits non-zero if the KPI engine and the
+      # independent recomputation disagree, so a grain regression fails here
+      # rather than appearing on a dashboard.
+      - name: Reconcile the KPIs
+        run: python -m src.audit --input data/sample_order_book.csv --out /tmp/audit.json
+
+      - name: Fail if the recorded audit moved
+        run: |
+          python - <<'PY'
+          import json
+          recorded = json.load(open("results/kpi_audit.json"))
+          fresh = json.load(open("/tmp/audit.json"))
+          for key in ("reconciliation", "coverage", "lines_per_order",
+                      "source_rows", "source_orders", "grain_evidence"):
+              if recorded[key] != fresh[key]:
+                  raise SystemExit(f"  {key} changed against the committed audit")
+          print("  the committed audit still reproduces")
+          PY
+
+      - name: Tests
+        run: python -m unittest discover -s tests -v
+
+      # Starts the app and exercises every callback over HTTP. The original
+      # defect was that no callback existed, which no import check would catch.
+      - name: Dashboard smoke test
+        run: python scripts/smoke_dashboard.py --data data/sample_order_book.csv
+
+      - name: Notebooks
+        run: python scripts/run_notebooks.py
+
+      - name: Figures
+        run: python scripts/generate_figures.py --input data/sample_order_book.csv
+
+      - name: Verify the README against results/kpi_audit.json
+        run: python scripts/check_repository.py

@@ -1,10 +1,12 @@
-# Data files
+# Order books. The DataCo download is never committed; the synthetic fixture
+# is regenerated from its seed by `python -m src.sample_data`.
 data/*.csv
 data/*.xlsx
-data/*.json
 data/*.zip
+data/*.parquet
 
-# Results
+# Derived results. results/kpi_audit.json is committed on purpose: it is the
+# reconciliation the README quotes and CI checks against.
 results/*.png
 results/*.html
 results/*.csv
@@ -38,3 +40,4 @@ Thumbs.db
 
 # Dash
 .dash_*
+.ruff_cache/
