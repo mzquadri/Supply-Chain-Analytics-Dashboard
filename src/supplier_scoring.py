@@ -1,295 +1,221 @@
-"""
-Supplier Scoring & Evaluation Module.
+"""Group-level delivery and margin performance, with the ranking's limits attached.
 
-Multi-criteria scoring framework for evaluating supplier performance
-based on delivery reliability, quality, cost, and lead time metrics.
+    python -m src.supplier_scoring --input data/sample_order_book.csv
+
+There are no suppliers in this schema. The order book records what was sold
+and how it shipped, not who supplied it. This module groups by department,
+which is a proxy for a sourcing group and nothing more, and the output is
+named after what it measures rather than after what a supplier scorecard
+would measure.
+
+The previous version produced a weighted five-dimension score. Three things
+were wrong with it and all three are demonstrable:
+
+  `quality_score` was `1 - on_time_rate` normalised with the direction
+  reversed, which is `on_time_rate` normalised. It was arithmetically
+  identical to `delivery_reliability`, to the last decimal place. The
+  scorecard had four dimensions, not five, and delivery carried 0.55 of the
+  weight rather than the 0.30 the configuration said.
+
+  `flexibility` was the order count, min-max normalised. Its correlation with
+  order volume was 1.000000. The largest group scored 100 by being largest.
+
+  Min-max normalisation makes the best group 100 and the worst 0 whatever the
+  spread between them. On the fixture the on-time rates ran from 0.560 to
+  0.583, a spread of 2.3 points, and the scorecard rendered that as a range
+  from Critical to Good.
+
+The composite score is gone rather than reweighted. A composite needs a
+defensible exchange rate between a day of lateness and a point of margin, and
+this repository has no basis for one. What is here instead is each component
+reported on its own scale, with a confidence interval on the delivery rate so
+that a group with few orders is not ranked as though its rate were precise,
+and an explicit statement of whether the spread between groups is larger than
+the noise in it.
 """
 
+from __future__ import annotations
+
+import argparse
 import logging
-from dataclasses import dataclass, field
-from typing import Optional
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-logging.basicConfig(
-    level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
-)
+from .grain import ORDER_KEY, to_order_grain
+from .kpi_engine import delivery_outcome, shipped_mask
+
 logger = logging.getLogger(__name__)
 
-
-# ---------------------------------------------------------------------------
-# Configuration
-# ---------------------------------------------------------------------------
-
-DEFAULT_WEIGHTS = {
-    "delivery_reliability": 0.30,
-    "quality_score": 0.25,
-    "cost_efficiency": 0.20,
-    "lead_time_score": 0.15,
-    "flexibility": 0.10,
-}
+#: Groups below this many shipped orders are reported but never ranked: the
+#: interval on their delivery rate is too wide for a position to mean anything.
+MIN_ORDERS_TO_RANK = 30
 
 
-@dataclass
-class SupplierScorecard:
-    """Scorecard for a single supplier."""
+def group_performance(frame: pd.DataFrame,
+                      group_column: str = "Department Name") -> pd.DataFrame:
+    """Delivery and margin performance per group, each at its proper grain.
 
-    supplier_id: str
-    supplier_name: str
-    total_orders: int
-    on_time_rate: float
-    defect_rate: float
-    avg_lead_time: float
-    avg_discount: float
-    cost_variance: float
-    delivery_reliability: float = 0.0
-    quality_score: float = 0.0
-    cost_efficiency: float = 0.0
-    lead_time_score: float = 0.0
-    flexibility: float = 0.0
-    overall_score: float = 0.0
-    tier: str = ""
-    risk_flags: list = field(default_factory=list)
-
-
-# ---------------------------------------------------------------------------
-# Supplier aggregation (from order data)
-# ---------------------------------------------------------------------------
-
-
-def aggregate_supplier_metrics(df: pd.DataFrame) -> pd.DataFrame:
+    Delivery is a fact about an order, so it is counted once per order even
+    when the order spans several lines of the group. Revenue is a fact about a
+    line and is summed over lines. An order touching two groups counts as one
+    order in each, so the order column does not add up to the total; that is
+    inherent to splitting an order-level outcome by an item-level dimension
+    and is stated in the output rather than hidden.
     """
-    Aggregate order-level data into supplier-level performance metrics.
+    if group_column not in frame.columns:
+        raise KeyError(f"{group_column!r} is not in the order book")
 
-    Since the DataCo dataset doesn't have an explicit 'Supplier' column,
-    we proxy suppliers using 'Department Name' (or 'Category Name' as
-    alternative grouping).  In a real-world scenario this would be
-    replaced with actual supplier IDs.
+    orders = to_order_grain(frame)
+    shipped_ids = set(orders.loc[shipped_mask(orders), ORDER_KEY])
+
+    # One row per (group, order): the order's delivery outcome, attributed to
+    # every group it contains, but counted once per group rather than once
+    # per line.
+    pairs = (frame[[group_column, ORDER_KEY]].drop_duplicates()
+             .merge(orders, on=ORDER_KEY, how="left"))
+    pairs = pairs[pairs[ORDER_KEY].isin(shipped_ids)].copy()
+    pairs["outcome"] = delivery_outcome(pairs)
+
+    delivery = (pairs.groupby(group_column)
+                .agg(shipped_orders=(ORDER_KEY, "nunique"),
+                     on_time_orders=("outcome", lambda s: int((s != "late").sum())),
+                     average_lead_time=("Days for shipping (real)", "mean"),
+                     average_scheduled=("Days for shipment (scheduled)", "mean"))
+                .reset_index())
+    delivery["on_time_rate"] = (delivery["on_time_orders"]
+                                / delivery["shipped_orders"])
+    delivery["schedule_variance_days"] = (delivery["average_lead_time"]
+                                          - delivery["average_scheduled"])
+
+    # A binomial standard error on the delivery rate. Without it a group with
+    # 40 orders and one with 4,000 look equally certain in a ranking.
+    delivery["standard_error"] = np.sqrt(
+        delivery["on_time_rate"] * (1 - delivery["on_time_rate"])
+        / delivery["shipped_orders"])
+    delivery["on_time_low"] = (delivery["on_time_rate"]
+                               - 1.96 * delivery["standard_error"]).clip(0, 1)
+    delivery["on_time_high"] = (delivery["on_time_rate"]
+                                + 1.96 * delivery["standard_error"]).clip(0, 1)
+
+    money = (frame.groupby(group_column)
+             .agg(revenue=("Sales", "sum"),
+                  net_revenue=("Order Item Total", "sum"),
+                  units=("Order Item Quantity", "sum"),
+                  order_lines=(ORDER_KEY, "size"))
+             .reset_index())
+    money["discount_rate"] = 1 - money["net_revenue"] / money["revenue"]
+
+    out = delivery.merge(money, on=group_column, how="outer")
+    out["revenue_share"] = out["revenue"] / out["revenue"].sum()
+    out = out.rename(columns={group_column: "group"})
+    return out.sort_values("on_time_rate", ascending=False).reset_index(drop=True)
+
+
+def ranking_is_meaningful(performance: pd.DataFrame) -> dict:
+    """Is the spread between groups larger than the uncertainty within them?
+
+    The question the old scorecard never asked. If the best and second-best
+    intervals overlap, the ordering is a draw and reporting a winner turns
+    noise into a finding.
     """
-    group_col = "Department Name"
-    if group_col not in df.columns:
-        group_col = "Category Name"
+    rankable = performance[performance["shipped_orders"] >= MIN_ORDERS_TO_RANK]
+    rankable = rankable.sort_values("on_time_rate", ascending=False)
+    if len(rankable) < 2:
+        return {"rankable_groups": len(rankable), "verdict": "too few groups to rank"}
 
-    agg = (
-        df.groupby(group_col)
-        .agg(
-            total_orders=("Order Id", "nunique"),
-            total_items=("Order Item Quantity", "sum"),
-            avg_lead_time=("Days for shipping (real)", "mean"),
-            scheduled_lead_time=("Days for shipment (scheduled)", "mean"),
-            on_time_count=("Late_delivery_risk", lambda x: (x == 0).sum()),
-            late_count=("Late_delivery_risk", lambda x: (x == 1).sum()),
-            avg_discount=("Order Item Discount Rate", "mean"),
-            total_sales=("Sales", "sum"),
-            total_profit=("Order Profit Per Order", "sum"),
-            avg_profit_ratio=("Order Item Profit Ratio", "mean"),
-        )
-        .reset_index()
-    )
+    best, second = rankable.iloc[0], rankable.iloc[1]
+    difference = float(best["on_time_rate"] - second["on_time_rate"])
+    combined = float(np.sqrt(best["standard_error"] ** 2
+                             + second["standard_error"] ** 2))
+    in_errors = difference / combined if combined else 0.0
 
-    agg.rename(columns={group_col: "supplier_name"}, inplace=True)
-
-    # Derived metrics
-    agg["on_time_rate"] = agg["on_time_count"] / (
-        agg["on_time_count"] + agg["late_count"]
-    )
-    # The source data has no supplier-quality or defect field. Keep this
-    # operational proxy separate from quality terminology to avoid treating
-    # delayed deliveries as product defects.
-    agg["late_delivery_rate"] = 1 - agg["on_time_rate"]
-    agg["cost_variance"] = (agg["avg_lead_time"] - agg["scheduled_lead_time"]) / agg[
-        "scheduled_lead_time"
-    ]
-    agg["profit_margin"] = np.where(
-        agg["total_sales"] > 0,
-        agg["total_profit"] / agg["total_sales"],
-        0,
-    )
-
-    return agg
+    spread = float(rankable["on_time_rate"].max() - rankable["on_time_rate"].min())
+    return {
+        "rankable_groups": len(rankable),
+        "excluded_below_min_orders": int(len(performance) - len(rankable)),
+        "best": str(best["group"]),
+        "second": str(second["group"]),
+        "difference": round(difference, 4),
+        "difference_in_standard_errors": round(in_errors, 2),
+        "full_spread": round(spread, 4),
+        "separated": bool(in_errors >= 2.0),
+        "verdict": ("the leading group is separated from the next by more than "
+                    "two standard errors" if in_errors >= 2.0 else
+                    "the leading group is within two standard errors of the "
+                    "next, so this ordering is not evidence that it performs "
+                    "better"),
+    }
 
 
-# ---------------------------------------------------------------------------
-# Scoring functions (min-max normalized to 0-100)
-# ---------------------------------------------------------------------------
+def duplicate_dimension_check(performance: pd.DataFrame) -> dict:
+    """Show that the retired quality dimension carried no separate information.
 
-
-def _normalize(series: pd.Series, higher_is_better: bool = True) -> pd.Series:
-    """Min-max normalize to 0-100 scale."""
-    min_val = series.min()
-    max_val = series.max()
-    if max_val == min_val:
-        return pd.Series([50.0] * len(series), index=series.index)
-
-    normalized = (series - min_val) / (max_val - min_val) * 100
-    if not higher_is_better:
-        normalized = 100 - normalized
-    return normalized.round(2)
-
-
-def score_delivery_reliability(metrics_df: pd.DataFrame) -> pd.Series:
-    """Score based on on-time delivery rate."""
-    return _normalize(metrics_df["on_time_rate"], higher_is_better=True)
-
-
-def score_quality(metrics_df: pd.DataFrame) -> pd.Series:
-    """Score the late-delivery proxy; this is not a product-quality measure."""
-    return _normalize(metrics_df["late_delivery_rate"], higher_is_better=False)
-
-
-def score_cost_efficiency(metrics_df: pd.DataFrame) -> pd.Series:
-    """Score based on profit margin and discount levels."""
-    # Combine profit margin (positive) with discount (negative impact if too high)
-    composite = metrics_df["profit_margin"] - 0.3 * metrics_df["avg_discount"]
-    return _normalize(composite, higher_is_better=True)
-
-
-def score_lead_time(metrics_df: pd.DataFrame) -> pd.Series:
-    """Score based on average lead time (lower is better)."""
-    return _normalize(metrics_df["avg_lead_time"], higher_is_better=False)
-
-
-def score_flexibility(metrics_df: pd.DataFrame) -> pd.Series:
-    """Score based on order volume handling capacity (proxy for flexibility)."""
-    return _normalize(metrics_df["total_orders"], higher_is_better=True)
-
-
-# ---------------------------------------------------------------------------
-# Overall scoring
-# ---------------------------------------------------------------------------
-
-
-def compute_supplier_scores(
-    metrics_df: pd.DataFrame,
-    weights: Optional[dict] = None,
-) -> pd.DataFrame:
-    """Compute weighted overall supplier scores."""
-    weights = weights or DEFAULT_WEIGHTS
-
-    scored = metrics_df.copy()
-    scored["delivery_reliability"] = score_delivery_reliability(metrics_df)
-    scored["quality_score"] = score_quality(metrics_df)
-    scored["cost_efficiency"] = score_cost_efficiency(metrics_df)
-    scored["lead_time_score"] = score_lead_time(metrics_df)
-    scored["flexibility"] = score_flexibility(metrics_df)
-
-    # Weighted overall score
-    scored["overall_score"] = (
-        weights["delivery_reliability"] * scored["delivery_reliability"]
-        + weights["quality_score"] * scored["quality_score"]
-        + weights["cost_efficiency"] * scored["cost_efficiency"]
-        + weights["lead_time_score"] * scored["lead_time_score"]
-        + weights["flexibility"] * scored["flexibility"]
-    ).round(2)
-
-    # Tier assignment
-    scored["tier"] = pd.cut(
-        scored["overall_score"],
-        bins=[0, 40, 60, 80, 100],
-        labels=["Critical", "Needs Improvement", "Good", "Excellent"],
-    )
-
-    # Risk flags
-    scored["risk_flags"] = scored.apply(_flag_risks, axis=1)
-
-    return scored.sort_values("overall_score", ascending=False).reset_index(drop=True)
-
-
-def _flag_risks(row: pd.Series) -> list:
-    """Identify risk flags for a supplier."""
-    flags = []
-    if row.get("on_time_rate", 1) < 0.5:
-        flags.append("CRITICAL: On-time rate < 50%")
-    elif row.get("on_time_rate", 1) < 0.7:
-        flags.append("WARNING: On-time rate < 70%")
-
-    if row.get("late_delivery_rate", 0) > 0.3:
-        flags.append("HIGH late-delivery rate")
-
-    if row.get("cost_variance", 0) > 0.5:
-        flags.append("Cost variance > 50%")
-
-    if row.get("avg_lead_time", 0) > 5:
-        flags.append("Lead time > 5 days")
-
-    return flags
-
-
-# ---------------------------------------------------------------------------
-# Radar chart data preparation
-# ---------------------------------------------------------------------------
-
-
-def prepare_radar_data(scored_df: pd.DataFrame) -> dict:
+    Kept as a live check rather than a claim in the README: it recreates both
+    old dimensions from the current data and reports their correlation.
     """
-    Prepare data for radar chart visualization.
+    def min_max(series: pd.Series, higher_is_better: bool = True) -> pd.Series:
+        low, high = series.min(), series.max()
+        if high == low:
+            return pd.Series(50.0, index=series.index)
+        scaled = (series - low) / (high - low) * 100
+        return scaled if higher_is_better else 100 - scaled
 
-    Returns dict mapping supplier_name -> {dimension: score}.
-    """
-    dimensions = [
-        "delivery_reliability",
-        "quality_score",
-        "cost_efficiency",
-        "lead_time_score",
-        "flexibility",
-    ]
-    radar = {}
-    for _, row in scored_df.iterrows():
-        radar[row["supplier_name"]] = {dim: row[dim] for dim in dimensions}
-    return radar
-
-
-# ---------------------------------------------------------------------------
-# Risk heatmap data
-# ---------------------------------------------------------------------------
+    reliability = min_max(performance["on_time_rate"], True)
+    quality = min_max(1 - performance["on_time_rate"], False)
+    return {
+        "max_absolute_difference": round(float((reliability - quality).abs().max()), 10),
+        "identical": bool(np.allclose(reliability, quality)),
+        "note": "the retired quality_score was 1 - on_time_rate normalised with "
+                "the direction reversed, which is on_time_rate normalised",
+    }
 
 
-def prepare_risk_heatmap(scored_df: pd.DataFrame) -> pd.DataFrame:
-    """Create a supplier × dimension matrix for heatmap visualization."""
-    dimensions = [
-        "delivery_reliability",
-        "quality_score",
-        "cost_efficiency",
-        "lead_time_score",
-        "flexibility",
-    ]
-    heatmap = scored_df.set_index("supplier_name")[dimensions]
-    return heatmap
+def summarise(frame: pd.DataFrame,
+              group_column: str = "Department Name") -> dict:
+    performance = group_performance(frame, group_column)
+    return {
+        "grouped_by": group_column,
+        "is_a_supplier": False,
+        "note": "the schema has no supplier column; department is a sourcing "
+                "proxy and this is not a supplier assessment",
+        "groups": performance.to_dict("records"),
+        "ranking": ranking_is_meaningful(performance),
+        "retired_quality_dimension": duplicate_dimension_check(performance),
+        "minimum_orders_to_rank": MIN_ORDERS_TO_RANK,
+    }
 
 
-# ---------------------------------------------------------------------------
-# CLI
-# ---------------------------------------------------------------------------
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--input", type=Path,
+                        default=Path("data/sample_order_book.csv"))
+    parser.add_argument("--group-by", type=str, default="Department Name")
+    arguments = parser.parse_args()
+
+    from .kpi_engine import load
+    frame = load(arguments.input)
+    performance = group_performance(frame, arguments.group_by)
+
+    columns = ["group", "shipped_orders", "on_time_rate", "on_time_low",
+               "on_time_high", "average_lead_time", "schedule_variance_days",
+               "revenue", "discount_rate"]
+    print(performance[columns].to_string(
+        index=False, float_format=lambda v: f"{v:,.4f}"))
+
+    ranking = ranking_is_meaningful(performance)
+    print(f"\n  {ranking['best']} leads {ranking['second']} by "
+          f"{ranking['difference']:.4f}, which is "
+          f"{ranking['difference_in_standard_errors']} standard errors")
+    print(f"  {ranking['verdict']}")
+
+    duplicate = duplicate_dimension_check(performance)
+    print(f"\n  retired quality dimension was identical to delivery "
+          f"reliability: {duplicate['identical']} "
+          f"(max difference {duplicate['max_absolute_difference']})")
+    return 0
+
 
 if __name__ == "__main__":
-    import argparse
-
-    parser = argparse.ArgumentParser(description="Supplier Scoring")
-    parser.add_argument("--input", type=str, default="data/processed_supply_chain.csv")
-    parser.add_argument("--output", type=str, default="results")
-    args = parser.parse_args()
-
-    df = pd.read_csv(args.input)
-
-    # Aggregate and score
-    metrics = aggregate_supplier_metrics(df)
-    scored = compute_supplier_scores(metrics)
-
-    print("\n=== Supplier Scorecards ===")
-    display_cols = [
-        "supplier_name",
-        "total_orders",
-        "on_time_rate",
-        "overall_score",
-        "tier",
-        "risk_flags",
-    ]
-    print(scored[display_cols].to_string(index=False))
-
-    # Save
-    from pathlib import Path
-
-    Path(args.output).mkdir(parents=True, exist_ok=True)
-    scored.to_csv(f"{args.output}/supplier_scores.csv", index=False)
-    logger.info("Saved supplier scores to %s/supplier_scores.csv", args.output)
+    raise SystemExit(main())
