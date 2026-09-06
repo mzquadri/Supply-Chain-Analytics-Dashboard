@@ -1,346 +1,303 @@
-"""
-Inventory Optimization Module.
+"""EOQ, safety stock and reorder point, with the inputs computed correctly.
 
-Implements classical inventory management models:
-- Economic Order Quantity (EOQ)
-- Reorder Point (ROP)
-- Safety Stock calculation
-- ABC/XYZ inventory classification
+    python -m src.inventory_optimizer --input data/sample_order_book.csv
+
+The three formulas were already right. Every input to them was wrong, which
+is the harder failure to spot: the arithmetic checks out and the answer is
+the wrong size.
+
+  Average daily demand was the mean over days a category actually sold
+  something. Days with no order were not in the groupby, so they were not in
+  the mean. On the fixture each category sells on about 910 of 1,095 calendar
+  days, so demand came out 1.19 times too high, annual demand with it, and
+  EOQ by the square root of that.
+
+  Demand standard deviation was computed over the same truncated series, so
+  it missed the zero days entirely. Those are the low tail. Dropping them
+  understates variability and therefore understates safety stock, in the
+  opposite direction to the demand error.
+
+  Lead-time standard deviation was the standard deviation of daily *mean*
+  lead times, not of lead times. Averaging inside a day removes most of the
+  variation before it is measured: 1.03 against a true 1.33 on the fixture.
+
+  Unit cost was `Product Price`, which is the selling price. Holding cost is
+  charged on what the stock is worth to hold, not on what it sells for. There
+  is no cost column in this schema, so a cost is not available; the module now
+  takes the assumption as an argument and names the output for what it is.
+
+Nothing here is a recommendation. These are the textbook formulas evaluated
+on whatever order book is supplied, under assumptions the caller sets, and
+every one of those assumptions has to be replaced with the operator's own
+figures before the output means anything.
 """
 
+from __future__ import annotations
+
+import argparse
 import logging
 from dataclasses import dataclass
-from typing import Optional
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 from scipy import stats
 
-logging.basicConfig(
-    level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
-)
 logger = logging.getLogger(__name__)
 
-
-# ---------------------------------------------------------------------------
-# Data classes
-# ---------------------------------------------------------------------------
+ORDER_DATE = "order date (DateOrders)"
 
 
-@dataclass
-class InventoryPolicy:
-    """Recommended inventory policy for a product/category."""
+@dataclass(frozen=True)
+class Assumptions:
+    """Everything the order book does not contain and the caller must supply.
 
-    item_id: str
-    item_name: str
-    avg_daily_demand: float
-    demand_std: float
-    avg_lead_time: float
-    lead_time_std: float
-    unit_cost: float
-    ordering_cost: float
-    holding_cost_rate: float
-    eoq: float
-    reorder_point: float
-    safety_stock: float
-    total_annual_cost: float
-    abc_class: str
-    xyz_class: str
-
-
-# ---------------------------------------------------------------------------
-# Economic Order Quantity (EOQ)
-# ---------------------------------------------------------------------------
-
-
-def compute_eoq(
-    annual_demand: float,
-    ordering_cost: float,
-    holding_cost_per_unit: float,
-) -> float:
+    These are not measurements. They are stated here, in one place, so that a
+    reader can see exactly how much of the output is assumption.
     """
-    Classic EOQ formula:
-        EOQ = sqrt(2 * D * S / H)
 
-    Parameters
-    ----------
-    annual_demand : float
-        Total annual demand in units (D).
-    ordering_cost : float
-        Fixed cost per order placement (S).
-    holding_cost_per_unit : float
-        Annual holding cost per unit (H).
+    ordering_cost: float = 50.0
+    holding_cost_rate: float = 0.20
+    service_level: float = 0.95
+    #: Unit cost as a fraction of selling price. The schema has no cost
+    #: column. 1.0 means treating price as cost, which is what the previous
+    #: version did implicitly.
+    cost_to_price_ratio: float = 0.60
 
-    Returns
-    -------
-    float
-        Optimal order quantity.
-    """
+    def as_dict(self) -> dict:
+        return {"ordering_cost": self.ordering_cost,
+                "holding_cost_rate": self.holding_cost_rate,
+                "service_level": self.service_level,
+                "cost_to_price_ratio": self.cost_to_price_ratio,
+                "note": "assumptions, not measurements; the order book "
+                        "contains none of these"}
+
+
+# ---------------------------------------------------------------------------
+# Formulas
+# ---------------------------------------------------------------------------
+
+def compute_eoq(annual_demand: float, ordering_cost: float,
+                holding_cost_per_unit: float) -> float:
+    """EOQ = sqrt(2 D S / H)."""
     if annual_demand <= 0 or ordering_cost <= 0 or holding_cost_per_unit <= 0:
-        logger.warning(
-            "Invalid EOQ inputs: D=%.2f, S=%.2f, H=%.2f",
-            annual_demand,
-            ordering_cost,
-            holding_cost_per_unit,
-        )
         return 0.0
+    return round(float(np.sqrt(2 * annual_demand * ordering_cost
+                               / holding_cost_per_unit)), 0)
 
-    eoq = np.sqrt(2 * annual_demand * ordering_cost / holding_cost_per_unit)
-    return round(eoq, 0)
 
-
-def compute_total_cost(
-    annual_demand: float,
-    order_quantity: float,
-    ordering_cost: float,
-    holding_cost_per_unit: float,
-) -> float:
-    """Compute total annual inventory cost (ordering + holding)."""
+def compute_total_cost(annual_demand: float, order_quantity: float,
+                       ordering_cost: float, holding_cost_per_unit: float) -> float:
+    """Annual ordering plus holding cost at a given order quantity."""
     if order_quantity <= 0:
         return float("inf")
+    ordering = (annual_demand / order_quantity) * ordering_cost
+    holding = (order_quantity / 2) * holding_cost_per_unit
+    return round(ordering + holding, 2)
 
-    ordering_total = (annual_demand / order_quantity) * ordering_cost
-    holding_total = (order_quantity / 2) * holding_cost_per_unit
-    return round(ordering_total + holding_total, 2)
+
+def compute_safety_stock(demand_std: float, lead_time_avg: float,
+                         lead_time_std: float, avg_daily_demand: float,
+                         service_level: float = 0.95) -> float:
+    """SS = z sqrt(LT sigma_d^2 + d^2 sigma_LT^2).
+
+    Covers variability in demand and in lead time together. Correct as it
+    stood; what changed is that both standard deviations now arrive measured
+    at the right grain.
+    """
+    z = float(stats.norm.ppf(service_level))
+    variance = (lead_time_avg * demand_std**2) + (avg_daily_demand**2 * lead_time_std**2)
+    return round(z * float(np.sqrt(max(variance, 0.0))), 0)
+
+
+def compute_reorder_point(avg_daily_demand: float, avg_lead_time: float,
+                          safety_stock: float) -> float:
+    """ROP = d LT + SS."""
+    return round(avg_daily_demand * avg_lead_time + safety_stock, 0)
 
 
 # ---------------------------------------------------------------------------
-# Safety Stock
+# Classification
 # ---------------------------------------------------------------------------
 
+def abc_classification(values: pd.Series) -> pd.Series:
+    """A is the items making up the first 80 percent of value, B the next 15.
 
-def compute_safety_stock(
-    demand_std: float,
-    lead_time_avg: float,
-    lead_time_std: float,
-    avg_daily_demand: float,
-    service_level: float = 0.95,
-) -> float:
+    The item that crosses each boundary belongs to the class it completes, so
+    the comparison is on the cumulative share *before* the item rather than
+    after it. The previous version excluded every crossing item, which pushed
+    boundary items down a class.
     """
-    Safety stock accounting for both demand and lead time variability:
+    ordered = values.sort_values(ascending=False)
+    total = ordered.sum()
+    if total <= 0:
+        return pd.Series("C", index=values.index)
+    before = ordered.cumsum().shift(1, fill_value=0.0) / total
 
-        SS = z * sqrt(LT * sigma_d^2 + d^2 * sigma_LT^2)
-
-    Parameters
-    ----------
-    demand_std : float
-        Standard deviation of daily demand.
-    lead_time_avg : float
-        Average lead time in days.
-    lead_time_std : float
-        Standard deviation of lead time in days.
-    avg_daily_demand : float
-        Average daily demand.
-    service_level : float
-        Desired service level (e.g. 0.95 for 95%).
-
-    Returns
-    -------
-    float
-        Safety stock quantity.
-    """
-    z = stats.norm.ppf(service_level)
-    variance = (lead_time_avg * demand_std**2) + (
-        avg_daily_demand**2 * lead_time_std**2
-    )
-    safety_stock = z * np.sqrt(max(variance, 0))
-    return round(safety_stock, 0)
+    classes = pd.Series("C", index=ordered.index)
+    classes[before < 0.80] = "A"
+    classes[(before >= 0.80) & (before < 0.95)] = "B"
+    return classes.reindex(values.index)
 
 
-# ---------------------------------------------------------------------------
-# Reorder Point (ROP)
-# ---------------------------------------------------------------------------
-
-
-def compute_reorder_point(
-    avg_daily_demand: float,
-    avg_lead_time: float,
-    safety_stock: float,
-) -> float:
-    """
-    ROP = d * LT + SS
-
-    When inventory drops to this level, place a new order.
-    """
-    rop = avg_daily_demand * avg_lead_time + safety_stock
-    return round(rop, 0)
-
-
-# ---------------------------------------------------------------------------
-# ABC Classification
-# ---------------------------------------------------------------------------
-
-
-def abc_classification(df: pd.DataFrame, value_col: str = "total_revenue") -> pd.Series:
-    """
-    Classify items by cumulative revenue contribution:
-        A: top 80% of revenue
-        B: next 15%
-        C: remaining 5%
-    """
-    sorted_df = df.sort_values(value_col, ascending=False)
-    cumulative_pct = sorted_df[value_col].cumsum() / sorted_df[value_col].sum()
-
-    classes = pd.Series("C", index=sorted_df.index)
-    classes[cumulative_pct <= 0.80] = "A"
-    classes[(cumulative_pct > 0.80) & (cumulative_pct <= 0.95)] = "B"
-
+def xyz_classification(coefficient_of_variation: pd.Series) -> pd.Series:
+    """X below 0.5, Y below 1.0, Z at or above it."""
+    classes = pd.Series("Z", index=coefficient_of_variation.index)
+    classes[coefficient_of_variation < 0.5] = "X"
+    classes[(coefficient_of_variation >= 0.5)
+            & (coefficient_of_variation < 1.0)] = "Y"
     return classes
 
 
 # ---------------------------------------------------------------------------
-# XYZ Classification (demand variability)
+# Demand on a continuous calendar
 # ---------------------------------------------------------------------------
 
+def daily_demand_by_category(frame: pd.DataFrame,
+                             group_column: str = "Category Name") -> pd.DataFrame:
+    """Units per category per calendar day, including days with no orders.
 
-def xyz_classification(df: pd.DataFrame, cv_col: str = "demand_cv") -> pd.Series:
+    The whole point of this function. A groupby over dates produces only the
+    days that exist in the data; reindexing onto the full calendar puts the
+    zeros back, and the zeros are what make the mean a daily rate rather than
+    a per-trading-day rate.
     """
-    Classify items by demand variability (coefficient of variation):
-        X: CV < 0.5 (stable demand)
-        Y: 0.5 <= CV < 1.0 (moderate variability)
-        Z: CV >= 1.0 (highly variable)
+    working = frame.copy()
+    working["date"] = working[ORDER_DATE].dt.normalize()
+    observed = (working.groupby([group_column, "date"])["Order Item Quantity"]
+                .sum().rename("units").reset_index())
+
+    calendar = pd.date_range(working["date"].min(), working["date"].max(), freq="D")
+    categories = observed[group_column].unique()
+    full = pd.MultiIndex.from_product([categories, calendar],
+                                      names=[group_column, "date"])
+    return (observed.set_index([group_column, "date"])
+            .reindex(full, fill_value=0).reset_index())
+
+
+def category_inputs(frame: pd.DataFrame,
+                    group_column: str = "Category Name") -> pd.DataFrame:
+    """The measured inputs to the inventory formulas, each at its own grain."""
+    demand = daily_demand_by_category(frame, group_column)
+    stats_by_category = (demand.groupby(group_column)["units"]
+                         .agg(avg_daily_demand="mean", demand_std="std",
+                              calendar_days="size",
+                              selling_days=lambda s: int((s > 0).sum()),
+                              total_units="sum")
+                         .reset_index())
+
+    # Lead time varies order by order, so its standard deviation is taken over
+    # orders. Averaging within a day first would remove most of the spread.
+    per_order = (frame[[group_column, "Order Id", "Days for shipping (real)"]]
+                 .drop_duplicates(subset=[group_column, "Order Id"]))
+    lead = (per_order.groupby(group_column)["Days for shipping (real)"]
+            .agg(avg_lead_time="mean", lead_time_std="std").reset_index())
+
+    money = (frame.groupby(group_column)
+             .agg(avg_selling_price=("Product Price", "mean"),
+                  revenue=("Sales", "sum")).reset_index())
+
+    out = (stats_by_category.merge(lead, on=group_column)
+           .merge(money, on=group_column))
+    out["demand_std"] = out["demand_std"].fillna(0.0)
+    out["lead_time_std"] = out["lead_time_std"].fillna(0.0)
+    out["demand_cv"] = np.where(out["avg_daily_demand"] > 0,
+                                out["demand_std"] / out["avg_daily_demand"], 0.0)
+    out["selling_day_share"] = out["selling_days"] / out["calendar_days"]
+    return out.rename(columns={group_column: "category"})
+
+
+def analyze_inventory(frame: pd.DataFrame,
+                      assumptions: Assumptions | None = None,
+                      group_column: str = "Category Name") -> pd.DataFrame:
+    """Evaluate the three formulas per category on measured inputs."""
+    assumptions = assumptions or Assumptions()
+    inputs = category_inputs(frame, group_column)
+
+    inputs["assumed_unit_cost"] = (inputs["avg_selling_price"]
+                                   * assumptions.cost_to_price_ratio)
+    inputs["annual_demand"] = inputs["avg_daily_demand"] * 365
+    holding = assumptions.holding_cost_rate * inputs["assumed_unit_cost"]
+
+    inputs["eoq"] = [compute_eoq(d, assumptions.ordering_cost, h)
+                     for d, h in zip(inputs["annual_demand"], holding, strict=True)]
+    inputs["safety_stock"] = [
+        compute_safety_stock(sd, lt, lts, d, assumptions.service_level)
+        for sd, lt, lts, d in zip(inputs["demand_std"], inputs["avg_lead_time"],
+                                  inputs["lead_time_std"],
+                                  inputs["avg_daily_demand"], strict=True)]
+    inputs["reorder_point"] = [
+        compute_reorder_point(d, lt, ss)
+        for d, lt, ss in zip(inputs["avg_daily_demand"], inputs["avg_lead_time"],
+                             inputs["safety_stock"], strict=True)]
+    inputs["annual_cost"] = [
+        compute_total_cost(d, q, assumptions.ordering_cost, h)
+        for d, q, h in zip(inputs["annual_demand"], inputs["eoq"], holding,
+                           strict=True)]
+
+    inputs["abc_class"] = abc_classification(inputs["revenue"])
+    inputs["xyz_class"] = xyz_classification(inputs["demand_cv"])
+    inputs["abc_xyz"] = inputs["abc_class"] + inputs["xyz_class"]
+    return inputs.sort_values("revenue", ascending=False).reset_index(drop=True)
+
+
+def previous_inputs(frame: pd.DataFrame,
+                    group_column: str = "Category Name") -> pd.DataFrame:
+    """Recompute the inputs the way this module used to, for comparison.
+
+    Kept so the correction can be measured rather than asserted, the same way
+    `src.audit` keeps the previous KPI implementation.
     """
-    classes = pd.Series("Z", index=df.index)
-    classes[df[cv_col] < 0.5] = "X"
-    classes[(df[cv_col] >= 0.5) & (df[cv_col] < 1.0)] = "Y"
-    return classes
+    working = frame.copy()
+    daily = (working.groupby([group_column,
+                              working[ORDER_DATE].dt.date])
+             .agg(daily_demand=("Order Item Quantity", "sum"),
+                  lead_time=("Days for shipping (real)", "mean"))
+             .reset_index())
+    return (daily.groupby(group_column)
+            .agg(avg_daily_demand=("daily_demand", "mean"),
+                 demand_std=("daily_demand", "std"),
+                 lead_time_std=("lead_time", "std"))
+            .reset_index().rename(columns={group_column: "category"}))
 
 
-# ---------------------------------------------------------------------------
-# Full inventory analysis
-# ---------------------------------------------------------------------------
-
-
-def analyze_inventory(
-    df: pd.DataFrame,
-    ordering_cost: float = 50.0,
-    holding_cost_rate: float = 0.20,
-    service_level: float = 0.95,
-) -> pd.DataFrame:
-    """
-    Perform full inventory analysis per product category.
-
-    Parameters
-    ----------
-    df : pd.DataFrame
-        Processed supply chain data with engineered features.
-    ordering_cost : float
-        Fixed cost per order ($).
-    holding_cost_rate : float
-        Annual holding cost as fraction of unit cost.
-    service_level : float
-        Target service level for safety stock.
-
-    Returns
-    -------
-    pd.DataFrame
-        Inventory policy recommendations per category.
-    """
-    group_col = "Category Name" if "Category Name" in df.columns else "Product Name"
-
-    # Aggregate per category per day
-    daily = (
-        df.groupby([group_col, df["order date (DateOrders)"].dt.date])
-        .agg(
-            daily_demand=("Order Item Quantity", "sum"),
-            daily_revenue=("Sales", "sum"),
-            lead_time=("Days for shipping (real)", "mean"),
-            unit_price=("Product Price", "mean"),
-        )
-        .reset_index()
-    )
-
-    # Category-level stats
-    cat_stats = (
-        daily.groupby(group_col)
-        .agg(
-            avg_daily_demand=("daily_demand", "mean"),
-            demand_std=("daily_demand", "std"),
-            avg_lead_time=("lead_time", "mean"),
-            lead_time_std=("lead_time", "std"),
-            avg_unit_cost=("unit_price", "mean"),
-            total_revenue=("daily_revenue", "sum"),
-            n_days=("daily_demand", "count"),
-        )
-        .reset_index()
-    )
-    cat_stats["demand_cv"] = cat_stats["demand_std"] / cat_stats["avg_daily_demand"]
-    cat_stats["demand_cv"] = cat_stats["demand_cv"].fillna(0)
-
-    # Fill NaN std with 0
-    cat_stats["demand_std"] = cat_stats["demand_std"].fillna(0)
-    cat_stats["lead_time_std"] = cat_stats["lead_time_std"].fillna(0)
-
-    # ABC & XYZ classification
-    cat_stats["abc_class"] = abc_classification(cat_stats)
-    cat_stats["xyz_class"] = xyz_classification(cat_stats)
-
-    # Compute inventory policies
-    policies = []
-    for _, row in cat_stats.iterrows():
-        annual_demand = row["avg_daily_demand"] * 365
-        unit_cost = row["avg_unit_cost"]
-        holding_cost = holding_cost_rate * unit_cost
-
-        eoq = compute_eoq(annual_demand, ordering_cost, holding_cost)
-        ss = compute_safety_stock(
-            row["demand_std"],
-            row["avg_lead_time"],
-            row["lead_time_std"],
-            row["avg_daily_demand"],
-            service_level,
-        )
-        rop = compute_reorder_point(row["avg_daily_demand"], row["avg_lead_time"], ss)
-        total_cost = compute_total_cost(annual_demand, eoq, ordering_cost, holding_cost)
-
-        policies.append(
-            {
-                "category": row[group_col],
-                "avg_daily_demand": round(row["avg_daily_demand"], 1),
-                "demand_std": round(row["demand_std"], 1),
-                "avg_lead_time": round(row["avg_lead_time"], 1),
-                "unit_cost": round(unit_cost, 2),
-                "eoq": eoq,
-                "safety_stock": ss,
-                "reorder_point": rop,
-                "annual_cost": total_cost,
-                "abc_class": row["abc_class"],
-                "xyz_class": row["xyz_class"],
-                "abc_xyz": f"{row['abc_class']}{row['xyz_class']}",
-            }
-        )
-
-    result = pd.DataFrame(policies)
-    logger.info("Computed inventory policies for %d categories", len(result))
-    return result.sort_values("annual_cost", ascending=False).reset_index(drop=True)
-
-
-# ---------------------------------------------------------------------------
-# CLI
-# ---------------------------------------------------------------------------
-
-if __name__ == "__main__":
-    import argparse
-
-    parser = argparse.ArgumentParser(description="Inventory Optimization")
-    parser.add_argument("--input", type=str, default="data/processed_supply_chain.csv")
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--input", type=Path,
+                        default=Path("data/sample_order_book.csv"))
     parser.add_argument("--service-level", type=float, default=0.95)
     parser.add_argument("--ordering-cost", type=float, default=50.0)
-    parser.add_argument("--output", type=str, default="results")
-    args = parser.parse_args()
+    parser.add_argument("--cost-to-price-ratio", type=float, default=0.60)
+    arguments = parser.parse_args()
 
-    df = pd.read_csv(args.input, parse_dates=["order date (DateOrders)"])
+    from .kpi_engine import load
+    frame = load(arguments.input)
+    assumptions = Assumptions(ordering_cost=arguments.ordering_cost,
+                              service_level=arguments.service_level,
+                              cost_to_price_ratio=arguments.cost_to_price_ratio)
+    policies = analyze_inventory(frame, assumptions)
 
-    policies = analyze_inventory(
-        df,
-        ordering_cost=args.ordering_cost,
-        service_level=args.service_level,
-    )
+    print(policies[["category", "avg_daily_demand", "demand_std",
+                    "selling_day_share", "avg_lead_time", "lead_time_std",
+                    "assumed_unit_cost", "eoq", "safety_stock",
+                    "reorder_point", "abc_xyz"]].to_string(
+        index=False, float_format=lambda v: f"{v:,.2f}"))
 
-    print("\n=== Inventory Policy Recommendations ===")
-    print(policies.to_string(index=False))
+    previous = previous_inputs(frame).set_index("category")
+    current = policies.set_index("category")
+    print("\n  correction to the measured inputs")
+    print(f"    average daily demand   "
+          f"{(previous['avg_daily_demand'] / current['avg_daily_demand']).mean():.3f}x "
+          f"too high before")
+    print(f"    demand variability     "
+          f"{(previous['demand_std'] / current['demand_std']).mean():.3f}x "
+          f"of the correct value before")
+    print(f"    lead time variability  "
+          f"{(previous['lead_time_std'] / current['lead_time_std']).mean():.3f}x "
+          f"of the correct value before")
+    print(f"\n  assumptions: {assumptions.as_dict()}")
+    return 0
 
-    from pathlib import Path
 
-    Path(args.output).mkdir(parents=True, exist_ok=True)
-    policies.to_csv(f"{args.output}/inventory_policies.csv", index=False)
+if __name__ == "__main__":
+    raise SystemExit(main())
