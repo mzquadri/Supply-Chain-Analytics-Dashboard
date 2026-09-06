@@ -1,18 +1,31 @@
-"""
-Demand Forecasting Module for Supply Chain Analytics.
+"""Compare demand forecasts against naive baselines on a chronological holdout.
 
-Implements multiple time-series forecasting approaches:
-- ARIMA / SARIMA
-- Exponential Smoothing (Holt-Winters)
-- Facebook Prophet
-- Naive baselines for benchmarking
+    python -m src.demand_forecasting --input data/sample_order_book.csv
+
+SARIMA, Holt-Winters and Prophet, each scored against a last-value and a
+seasonal-naive baseline. A method that cannot beat the seasonal naive has not
+earned its complexity, so the baselines are always run and always reported.
+
+The split is chronological: the test window is the tail of the series and the
+model never sees it. Prophet is optional; if it is not installed the run
+records that and continues.
+
+Two corrections:
+
+  The naive baselines returned bounds of 0.8 and 1.2 times the forecast and
+  those were plotted as a 95 percent interval. They were neither measured nor
+  95 percent. A naive forecast has no interval unless one is derived from its
+  residuals, so the field is now None and a caller must handle its absence.
+
+  The series is built by `src.kpi_engine.daily_demand`, which puts days with
+  no orders back in as zeros. A gapped daily series makes every model fit a
+  calendar that does not exist.
 """
 
 import argparse
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
 
 import numpy as np
 import pandas as pd
@@ -35,8 +48,10 @@ class ForecastResult:
 
     method: str
     forecast: pd.Series
-    lower_bound: pd.Series
-    upper_bound: pd.Series
+    #: None where the method provides no measured interval. A caller must not
+    #: substitute a made-up band for a missing one.
+    lower_bound: pd.Series | None
+    upper_bound: pd.Series | None
     metrics: dict
     model_params: dict
 
@@ -128,8 +143,10 @@ def naive_forecast(train: pd.Series, horizon: int) -> ForecastResult:
     return ForecastResult(
         method="Naive (Last Value)",
         forecast=forecast,
-        lower_bound=forecast * 0.8,
-        upper_bound=forecast * 1.2,
+        # No interval. The previous 0.8 and 1.2 multipliers were plotted as a
+        # 95 percent band and were neither measured nor 95 percent.
+        lower_bound=None,
+        upper_bound=None,
         metrics={},
         model_params={"last_value": float(last_val)},
     )
@@ -148,8 +165,8 @@ def seasonal_naive_forecast(
     return ForecastResult(
         method=f"Seasonal Naive (period={season_length})",
         forecast=forecast,
-        lower_bound=forecast * 0.8,
-        upper_bound=forecast * 1.2,
+        lower_bound=None,
+        upper_bound=None,
         metrics={},
         model_params={"season_length": season_length},
     )
@@ -164,7 +181,7 @@ def arima_forecast(
     train: pd.Series,
     horizon: int,
     order: tuple = (1, 1, 1),
-    seasonal_order: Optional[tuple] = None,
+    seasonal_order: tuple | None = None,
 ) -> ForecastResult:
     """Fit ARIMA or SARIMA and generate forecast."""
     from statsmodels.tsa.statespace.sarimax import SARIMAX
@@ -319,7 +336,7 @@ def compare_models(
     date_col: str = "date",
     value_col: str = "total_sales",
     test_size: float = 0.2,
-    horizon: Optional[int] = None,
+    horizon: int | None = None,
 ) -> pd.DataFrame:
     """Run all models and compare on held-out test set."""
     if horizon is not None:
@@ -398,9 +415,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Supply Chain Demand Forecasting")
     parser.add_argument(
         "--input",
-        type=str,
-        default="data/daily_sales.csv",
-        help="Path to daily sales CSV",
+        type=Path,
+        default=Path("data/sample_order_book.csv"),
+        help="order book, or a daily series with date and total_sales columns",
     )
     parser.add_argument(
         "--horizon", type=int, default=30, help="Forecast horizon in days"
@@ -417,7 +434,15 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
 
-    df = pd.read_csv(args.input, parse_dates=["date"])
+    if args.input.suffix == ".csv" and "order" in args.input.name:
+        # Build the daily series from the order book so the calendar is
+        # continuous. A gapped series makes every model fit dates that do not
+        # exist.
+        from .kpi_engine import daily_demand, load
+        df = daily_demand(load(args.input)).rename(
+            columns={"revenue": "total_sales"})
+    else:
+        df = pd.read_csv(args.input, parse_dates=["date"])
 
     if args.method == "all":
         results = compare_models(df, horizon=args.horizon)
