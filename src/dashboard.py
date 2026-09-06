@@ -1,576 +1,513 @@
-"""
-Interactive Supply Chain Dashboard (Plotly Dash).
+"""The Plotly Dash application.
 
-Multi-page dashboard with:
-- Overview: KPI cards, revenue trends, order volume
-- Demand Forecast: Interactive forecast plots
-- Supplier Analysis: Scorecards, radar charts
-- Inventory: Stock levels, EOQ recommendations
-- Shipping: Delivery performance, regional analysis
+    python -m src.dashboard --data data/sample_order_book.csv
+
+The previous version registered no callbacks at all. Its three filters were
+laid out, given ids and never wired to anything: every figure was built once
+from the whole order book at construction time and passed in as a static
+`figure=`. Changing the date range, the market or the shipping mode did
+nothing, and there was no error to notice, because the charts still rendered.
+Two of its four tabs, Supplier Analysis and Inventory, contained an empty div.
+
+What changed:
+
+  Every figure is now produced inside a callback that takes the filter values,
+  so all three filters reach all four tabs.
+
+  All four tabs render. Sourcing and Inventory were empty.
+
+  Selecting a combination with no orders shows a stated empty panel rather
+  than an axis with nothing on it.
+
+  Each headline number carries the denominator it was computed over, because
+  a rate without its denominator is not checkable by the person reading it.
+
+  The reconciliation panel on the Data tab shows the grain of every column and
+  what summing an order-level column over item rows would cost. The dashboard
+  displays its own audit rather than asking to be trusted.
+
+The palette is deliberately restrained: one blue for the measured series, teal
+and green for supporting ones, amber for the item needing attention and a
+muted red reserved for a breached threshold. Nothing is coloured to be
+noticed unless it means something.
 """
+
+from __future__ import annotations
 
 import argparse
 import logging
 from pathlib import Path
-from typing import Optional
 
-import numpy as np
 import pandas as pd
-import plotly.express as px
 import plotly.graph_objects as go
-from plotly.subplots import make_subplots
 
-logging.basicConfig(
-    level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
-)
+from . import kpi_engine as engine
+from .grain import check, classify
+from .inventory_optimizer import Assumptions, analyze_inventory
+from .supplier_scoring import group_performance, ranking_is_meaningful
+
 logger = logging.getLogger(__name__)
 
+INK = "#1f2933"
+MUTED = "#6b7280"
+FAINT = "#d7dce2"
+GROUND = "#f7f8fa"
+BLUE = "#2563eb"
+TEAL = "#0d9488"
+GREEN = "#059669"
+AMBER = "#d97706"
+RED = "#dc2626"
+
+LAYOUT = dict(
+    template="plotly_white",
+    font=dict(family="system-ui, -apple-system, Segoe UI, sans-serif",
+              size=13, color=INK),
+    title_font=dict(size=15, color=INK),
+    paper_bgcolor="white",
+    plot_bgcolor="white",
+    margin=dict(t=52, b=44, l=64, r=28),
+)
+
+
+def _empty(message: str) -> go.Figure:
+    """A panel that says why it is empty instead of drawing empty axes."""
+    figure = go.Figure()
+    figure.add_annotation(text=message, showarrow=False,
+                          font=dict(size=13, color=MUTED),
+                          xref="paper", yref="paper", x=0.5, y=0.5)
+    figure.update_layout(**LAYOUT, xaxis=dict(visible=False),
+                         yaxis=dict(visible=False), height=300)
+    return figure
+
 
 # ---------------------------------------------------------------------------
-# Plotly figure builders (used by dashboard and notebooks)
+# Figures
 # ---------------------------------------------------------------------------
 
+def revenue_trend(frame: pd.DataFrame) -> go.Figure:
+    """Revenue by month, with the order count behind it on a second axis."""
+    trend = engine.monthly_trend(frame)
+    if trend.empty:
+        return _empty("No orders match the current filters")
 
-def create_kpi_cards(overview_kpis) -> go.Figure:
-    """Create KPI indicator cards."""
-    fig = make_subplots(
-        rows=2,
-        cols=4,
-        specs=[[{"type": "indicator"}] * 4, [{"type": "indicator"}] * 4],
-        subplot_titles=[
-            "Revenue",
-            "Orders",
-            "Profit Margin",
-            "Avg Order Value",
-            "On-Time Rate",
-            "Avg Lead Time",
-            "Fill Rate",
-            "Customers",
-        ],
-    )
+    figure = go.Figure()
+    figure.add_trace(go.Bar(
+        x=trend["month"], y=trend["orders"], name="Orders",
+        marker_color=FAINT, yaxis="y2", hovertemplate="%{y:,} orders<extra></extra>"))
+    figure.add_trace(go.Scatter(
+        x=trend["month"], y=trend["revenue"], name="Revenue",
+        mode="lines+markers", line=dict(color=BLUE, width=2.4),
+        marker=dict(size=6), hovertemplate="%{y:$,.0f}<extra></extra>"))
 
-    indicators = [
-        (1, 1, overview_kpis.total_revenue, "$", "Revenue"),
-        (1, 2, overview_kpis.total_orders, "", "Orders"),
-        (1, 3, overview_kpis.profit_margin * 100, "%", "Profit Margin"),
-        (1, 4, overview_kpis.avg_order_value, "$", "AOV"),
-        (2, 1, overview_kpis.on_time_delivery_rate * 100, "%", "On-Time"),
-        (2, 2, overview_kpis.avg_lead_time, " days", "Lead Time"),
-        (2, 3, overview_kpis.fill_rate * 100, "%", "Fill Rate"),
-        (2, 4, overview_kpis.total_customers, "", "Customers"),
-    ]
-
-    for row, col, value, suffix, title in indicators:
-        fig.add_trace(
-            go.Indicator(
-                mode="number",
-                value=value,
-                number={"suffix": suffix, "font": {"size": 28}},
-                title={"text": title},
-            ),
-            row=row,
-            col=col,
-        )
-
-    fig.update_layout(height=350, margin=dict(t=40, b=20, l=20, r=20))
-    return fig
-
-
-def create_revenue_trend(df: pd.DataFrame) -> go.Figure:
-    """Monthly revenue and profit trend line chart."""
-    if "order date (DateOrders)" not in df.columns:
-        return go.Figure()
-
-    monthly = (
-        df.set_index("order date (DateOrders)")
-        .resample("ME")
-        .agg(Revenue=("Sales", "sum"), Profit=("Order Profit Per Order", "sum"))
-        .reset_index()
-    )
-
-    fig = go.Figure()
-    fig.add_trace(
-        go.Scatter(
-            x=monthly["order date (DateOrders)"],
-            y=monthly["Revenue"],
-            mode="lines+markers",
-            name="Revenue",
-            line=dict(color="#2196F3", width=2),
-        )
-    )
-    fig.add_trace(
-        go.Scatter(
-            x=monthly["order date (DateOrders)"],
-            y=monthly["Profit"],
-            mode="lines+markers",
-            name="Profit",
-            line=dict(color="#4CAF50", width=2),
-        )
-    )
-
-    fig.update_layout(
-        title="Monthly Revenue & Profit Trend",
-        xaxis_title="Month",
-        yaxis_title="Amount ($)",
+    figure.update_layout(
+        **LAYOUT, height=380,
+        title="Revenue by month, with order count behind it",
+        yaxis=dict(title="Revenue", tickprefix="$", tickformat=",.0f"),
+        yaxis2=dict(title="Orders", overlaying="y", side="right",
+                    showgrid=False, tickformat=","),
         hovermode="x unified",
-        template="plotly_white",
-    )
-    return fig
+        legend=dict(orientation="h", y=1.10, x=0, font=dict(color=MUTED)))
+    return figure
 
 
-def create_category_bar(df: pd.DataFrame) -> go.Figure:
-    """Top categories by revenue."""
-    cat_rev = (
-        df.groupby("Category Name")["Sales"]
-        .sum()
-        .sort_values(ascending=False)
-        .head(15)
-        .reset_index()
-    )
+def on_time_trend(frame: pd.DataFrame) -> go.Figure:
+    """On-time rate by month, recomputed inside each month.
 
-    fig = px.bar(
-        cat_rev,
-        x="Sales",
-        y="Category Name",
-        orientation="h",
-        title="Top 15 Categories by Revenue",
-        labels={"Sales": "Revenue ($)", "Category Name": ""},
-        color="Sales",
-        color_continuous_scale="Blues",
-    )
-    fig.update_layout(template="plotly_white", yaxis=dict(autorange="reversed"))
-    return fig
+    Not an average of monthly rates. Months hold different numbers of orders,
+    so the rate is rebuilt from its own numerator and denominator each month.
+    """
+    trend = engine.monthly_trend(frame)
+    if trend.empty or "on_time_rate" not in trend.columns:
+        return _empty("No shipped orders match the current filters")
 
+    overall = (trend["on_time_orders"].sum() / trend["shipped_orders"].sum()
+               if trend["shipped_orders"].sum() else 0)
+    figure = go.Figure()
+    figure.add_trace(go.Scatter(
+        x=trend["month"], y=trend["on_time_rate"], mode="lines+markers",
+        name="On-time rate", line=dict(color=TEAL, width=2.4),
+        marker=dict(size=6),
+        customdata=trend[["shipped_orders"]],
+        hovertemplate="%{y:.1%} of %{customdata[0]:,} shipped orders<extra></extra>"))
+    figure.add_hline(y=overall, line=dict(color=MUTED, width=1.2, dash="dot"),
+                     annotation_text=f"period rate {overall:.1%}",
+                     annotation_position="top left",
+                     annotation_font=dict(size=11, color=MUTED))
 
-def create_shipping_mode_chart(df: pd.DataFrame) -> go.Figure:
-    """Shipping mode distribution and performance."""
-    if "Shipping Mode" not in df.columns:
-        return go.Figure()
-
-    mode_stats = (
-        df.groupby("Shipping Mode")
-        .agg(
-            orders=("Order Id", "nunique"),
-            avg_days=("Days for shipping (real)", "mean"),
-            late_pct=("Late_delivery_risk", "mean"),
-        )
-        .reset_index()
-    )
-
-    fig = make_subplots(
-        rows=1,
-        cols=2,
-        subplot_titles=["Orders by Shipping Mode", "Late Delivery Rate"],
-        specs=[[{"type": "pie"}, {"type": "bar"}]],
-    )
-
-    fig.add_trace(
-        go.Pie(
-            labels=mode_stats["Shipping Mode"],
-            values=mode_stats["orders"],
-            textinfo="label+percent",
-        ),
-        row=1,
-        col=1,
-    )
-
-    fig.add_trace(
-        go.Bar(
-            x=mode_stats["Shipping Mode"],
-            y=mode_stats["late_pct"] * 100,
-            marker_color=[
-                "#ef5350" if p > 0.5 else "#66bb6a" for p in mode_stats["late_pct"]
-            ],
-            text=[f"{p:.1f}%" for p in mode_stats["late_pct"] * 100],
-            textposition="outside",
-        ),
-        row=1,
-        col=2,
-    )
-
-    fig.update_layout(height=400, template="plotly_white", showlegend=False)
-    return fig
+    figure.update_layout(
+        **LAYOUT, height=340,
+        title="On-time rate by month, recomputed each month",
+        yaxis=dict(title="Share of shipped orders", tickformat=".0%",
+                   range=[0, 1]),
+        hovermode="x unified", showlegend=False)
+    return figure
 
 
-def create_region_map(df: pd.DataFrame) -> go.Figure:
-    """Orders by region (horizontal bar chart)."""
-    if "Order Region" not in df.columns:
-        return go.Figure()
+def revenue_by_dimension(frame: pd.DataFrame, column: str, title: str) -> go.Figure:
+    """Revenue split by a dimension, largest first."""
+    table = engine.revenue_by(frame, column)
+    if table.empty:
+        return _empty("No orders match the current filters")
+    table = table.head(15).iloc[::-1]
 
-    region = (
-        df.groupby("Order Region")
-        .agg(
-            orders=("Order Id", "nunique"),
-            revenue=("Sales", "sum"),
-            on_time=("Late_delivery_risk", lambda x: (x == 0).mean()),
-        )
-        .sort_values("revenue", ascending=True)
-        .reset_index()
-    )
-
-    fig = go.Figure()
-    fig.add_trace(
-        go.Bar(
-            y=region["Order Region"],
-            x=region["revenue"],
-            orientation="h",
-            marker_color="#42A5F5",
-            text=[f"${r:,.0f}" for r in region["revenue"]],
-            textposition="outside",
-        )
-    )
-
-    fig.update_layout(
-        title="Revenue by Region",
-        xaxis_title="Revenue ($)",
-        template="plotly_white",
-        height=400,
-    )
-    return fig
+    figure = go.Figure(go.Bar(
+        x=table["revenue"], y=table[column], orientation="h",
+        marker_color=BLUE, customdata=table[["orders", "revenue_share"]],
+        hovertemplate="%{x:$,.0f}  |  %{customdata[0]:,} orders  |  "
+                      "%{customdata[1]:.1%} of revenue<extra></extra>"))
+    figure.update_layout(
+        **LAYOUT, height=max(320, 34 * len(table) + 110), title=title,
+        xaxis=dict(title="Revenue", tickprefix="$", tickformat=",.0f"),
+        yaxis=dict(title=""), hovermode="closest")
+    return figure
 
 
-def create_delivery_status_sunburst(df: pd.DataFrame) -> go.Figure:
-    """Sunburst of delivery status by market and shipping mode."""
-    if not all(c in df.columns for c in ["Delivery Status", "Market", "Shipping Mode"]):
-        return go.Figure()
+def fulfilment_by_dimension(frame: pd.DataFrame, column: str,
+                            title: str) -> go.Figure:
+    """On-time rate by an order-level dimension, with the order count shown.
 
-    sunburst_df = (
-        df.groupby(["Market", "Shipping Mode", "Delivery Status"])
-        .size()
-        .reset_index(name="count")
-    )
+    Amber marks any group below the period rate, and the count is on every
+    hover so a group of forty orders is not read like a group of four thousand.
+    """
+    table = engine.fulfilment_by(frame, column)
+    if table.empty:
+        return _empty("No shipped orders match the current filters")
 
-    fig = px.sunburst(
-        sunburst_df,
-        path=["Market", "Shipping Mode", "Delivery Status"],
-        values="count",
-        title="Delivery Status Breakdown",
-        color="count",
-        color_continuous_scale="RdYlGn_r",
-    )
-    fig.update_layout(height=500)
-    return fig
+    period = (table["on_time_rate"] * table["orders"]).sum() / table["orders"].sum()
+    colours = [AMBER if rate < period else TEAL for rate in table["on_time_rate"]]
+    # Both reversed together so the colour stays with its bar.
+    table = table.iloc[::-1]
+    colours.reverse()
 
-
-def create_supplier_radar(radar_data: dict, top_n: int = 5) -> go.Figure:
-    """Radar chart comparing top suppliers."""
-    if not radar_data:
-        return go.Figure()
-
-    categories = list(next(iter(radar_data.values())).keys())
-    categories_display = [c.replace("_", " ").title() for c in categories]
-
-    fig = go.Figure()
-    for i, (name, scores) in enumerate(list(radar_data.items())[:top_n]):
-        values = list(scores.values())
-        values.append(values[0])  # Close the polygon
-
-        fig.add_trace(
-            go.Scatterpolar(
-                r=values,
-                theta=categories_display + [categories_display[0]],
-                fill="toself",
-                name=name,
-                opacity=0.6,
-            )
-        )
-
-    fig.update_layout(
-        polar=dict(radialaxis=dict(visible=True, range=[0, 100])),
-        title="Supplier Performance Comparison",
-        template="plotly_white",
-        height=500,
-    )
-    return fig
+    figure = go.Figure(go.Bar(
+        x=table["on_time_rate"], y=table[column], orientation="h",
+        marker_color=colours, customdata=table[["orders", "average_delay"]],
+        text=[f"{rate:.1%}" for rate in table["on_time_rate"]],
+        textposition="outside", textfont=dict(size=11, color=INK),
+        hovertemplate="%{x:.1%} on time  |  %{customdata[0]:,} shipped orders  |  "
+                      "%{customdata[1]:+.2f} days against schedule<extra></extra>"))
+    figure.add_vline(x=period, line=dict(color=MUTED, width=1.2, dash="dot"))
+    figure.update_layout(
+        **LAYOUT, height=max(300, 36 * len(table) + 120), title=title,
+        xaxis=dict(title="On-time rate", tickformat=".0%", range=[0, 1.12]),
+        yaxis=dict(title=""), hovermode="closest")
+    return figure
 
 
-def create_forecast_plot(
-    actual: pd.DataFrame,
-    forecast_result,
-    date_col: str = "date",
-    value_col: str = "total_sales",
-) -> go.Figure:
-    """Plot actual vs forecast with confidence interval."""
-    fig = go.Figure()
+def sourcing_intervals(frame: pd.DataFrame) -> go.Figure:
+    """On-time rate per sourcing group with a 95 percent interval.
 
-    # Actual data
-    fig.add_trace(
-        go.Scatter(
-            x=actual[date_col],
-            y=actual[value_col],
-            mode="lines",
-            name="Actual",
-            line=dict(color="#2196F3", width=2),
-        )
-    )
+    The interval is the point. The retired scorecard stretched whatever spread
+    existed onto a 0 to 100 scale and attached tier labels to it, so a
+    two-point difference read as the distance between Critical and Good.
+    """
+    try:
+        table = group_performance(frame)
+    except KeyError:
+        return _empty("The order book has no department column to group by")
+    table = table.dropna(subset=["on_time_rate"])
+    if table.empty:
+        return _empty("No shipped orders match the current filters")
+    table = table.sort_values("on_time_rate")
 
-    # Forecast
-    last_date = actual[date_col].max()
-    forecast_dates = pd.date_range(
-        start=last_date + pd.Timedelta(days=1),
-        periods=len(forecast_result.forecast),
-        freq="D",
-    )
+    figure = go.Figure()
+    for _, row in table.iterrows():
+        figure.add_trace(go.Scatter(
+            x=[row["on_time_low"], row["on_time_high"]],
+            y=[row["group"], row["group"]], mode="lines",
+            line=dict(color=FAINT, width=6), showlegend=False,
+            hoverinfo="skip"))
+    figure.add_trace(go.Scatter(
+        x=table["on_time_rate"], y=table["group"], mode="markers",
+        marker=dict(color=BLUE, size=11), showlegend=False,
+        customdata=table[["shipped_orders", "average_lead_time"]],
+        hovertemplate="%{x:.1%} on time  |  %{customdata[0]:,} shipped orders  |  "
+                      "%{customdata[1]:.2f} days average<extra></extra>"))
 
-    fig.add_trace(
-        go.Scatter(
-            x=forecast_dates,
-            y=forecast_result.forecast,
-            mode="lines",
-            name=f"Forecast ({forecast_result.method})",
-            line=dict(color="#FF9800", width=2, dash="dash"),
-        )
-    )
-
-    # Confidence interval
-    fig.add_trace(
-        go.Scatter(
-            x=pd.concat([pd.Series(forecast_dates), pd.Series(forecast_dates[::-1])]),
-            y=pd.concat(
-                [forecast_result.upper_bound, forecast_result.lower_bound[::-1]]
-            ),
-            fill="toself",
-            fillcolor="rgba(255,152,0,0.1)",
-            line=dict(color="rgba(255,152,0,0)"),
-            name="95% CI",
-        )
-    )
-
-    fig.update_layout(
-        title=f"Demand Forecast - {forecast_result.method}",
-        xaxis_title="Date",
-        yaxis_title="Daily Sales ($)",
-        template="plotly_white",
-        hovermode="x unified",
-    )
-    return fig
+    figure.update_layout(
+        **LAYOUT, height=max(300, 42 * len(table) + 120),
+        title="On-time rate by sourcing group, with a 95 percent interval",
+        xaxis=dict(title="On-time rate", tickformat=".0%"),
+        yaxis=dict(title=""), hovermode="closest")
+    return figure
 
 
-def create_inventory_heatmap(policies_df: pd.DataFrame) -> go.Figure:
-    """ABC-XYZ inventory classification heatmap."""
-    if policies_df.empty:
-        return go.Figure()
+def inventory_scatter(frame: pd.DataFrame) -> go.Figure:
+    """Reorder point against demand variability, sized by revenue."""
+    try:
+        policies = analyze_inventory(frame)
+    except (KeyError, ValueError):
+        return _empty("Not enough data to evaluate the inventory formulas")
+    if policies.empty:
+        return _empty("No orders match the current filters")
 
-    # Count items per ABC-XYZ combination
-    matrix = (
-        policies_df.groupby(["abc_class", "xyz_class"]).size().unstack(fill_value=0)
-    )
-
-    # Ensure all combinations exist
+    colours = {"A": BLUE, "B": TEAL, "C": FAINT}
+    figure = go.Figure()
     for abc in ["A", "B", "C"]:
-        if abc not in matrix.index:
-            matrix.loc[abc] = 0
-    for xyz in ["X", "Y", "Z"]:
-        if xyz not in matrix.columns:
-            matrix[xyz] = 0
+        block = policies[policies["abc_class"] == abc]
+        if block.empty:
+            continue
+        figure.add_trace(go.Scatter(
+            x=block["demand_cv"], y=block["reorder_point"], mode="markers+text",
+            name=f"Class {abc}", text=block["category"], textposition="top center",
+            textfont=dict(size=10, color=MUTED),
+            marker=dict(color=colours[abc],
+                        size=(block["revenue"] / policies["revenue"].max() * 34 + 9),
+                        line=dict(color="white", width=1.4)),
+            customdata=block[["eoq", "safety_stock", "revenue", "abc_xyz"]],
+            hovertemplate="<b>%{text}</b><br>reorder point %{y:.0f} units<br>"
+                          "EOQ %{customdata[0]:.0f}  |  safety stock "
+                          "%{customdata[1]:.0f}<br>revenue %{customdata[2]:$,.0f}"
+                          "  |  %{customdata[3]}<extra></extra>"))
 
-    matrix = matrix.loc[["A", "B", "C"], ["X", "Y", "Z"]]
+    figure.update_layout(
+        **LAYOUT, height=460,
+        title="Reorder point against demand variability, sized by revenue",
+        xaxis=dict(title="Coefficient of variation of daily demand"),
+        yaxis=dict(title="Reorder point, units"), hovermode="closest",
+        legend=dict(orientation="h", y=1.10, x=0, font=dict(color=MUTED)))
+    return figure
 
-    fig = px.imshow(
-        matrix,
-        text_auto=True,
-        color_continuous_scale="YlOrRd",
-        title="ABC-XYZ Inventory Classification",
-        labels=dict(
-            x="Demand Variability (XYZ)", y="Revenue Contribution (ABC)", color="Count"
-        ),
-    )
-    fig.update_layout(height=400)
-    return fig
+
+def grain_panel(frame: pd.DataFrame) -> go.Figure:
+    """What summing each order-level column over item rows would cost."""
+    columns = ["Order Profit Per Order", "Days for shipping (real)",
+               "Late_delivery_risk", "Sales", "Order Item Quantity"]
+    rows = [check(frame, column) for column in columns
+            if column in frame.columns]
+    # An inflation factor needs a non-zero denominator, so a selection with no
+    # orders has nothing to measure. Filtering on it rather than on the grain
+    # alone is what keeps an empty selection from crashing this panel.
+    inflated = [row for row in rows
+                if not row["safe_to_sum_over_rows"]
+                and row.get("inflation") is not None]
+    if not inflated:
+        return _empty("Nothing to measure: every column in this selection is "
+                      "safe to sum over rows, or the selection is empty")
+
+    labels = [row["column"] for row in inflated]
+    values = [row["inflation"] for row in inflated]
+    figure = go.Figure(go.Bar(
+        x=values, y=labels, orientation="h",
+        marker_color=[RED if value >= 2 else AMBER for value in values],
+        text=[f"{value:.2f}x" for value in values], textposition="outside",
+        textfont=dict(size=11, color=INK),
+        hovertemplate="summing over rows gives %{x:.3f} times the correct "
+                      "total<extra></extra>"))
+    figure.add_vline(x=1.0, line=dict(color=MUTED, width=1.2, dash="dot"),
+                     annotation_text="correct", annotation_position="top",
+                     annotation_font=dict(size=11, color=MUTED))
+    figure.update_layout(
+        **LAYOUT, height=max(260, 46 * len(labels) + 140),
+        title="Order-level columns: the cost of summing them over item rows",
+        xaxis=dict(title="Inflation factor", range=[0, max(values) * 1.25]),
+        yaxis=dict(title=""), hovermode="closest")
+    return figure
 
 
 # ---------------------------------------------------------------------------
-# Dash app factory
+# App
 # ---------------------------------------------------------------------------
 
+def create_dash_app(data_path: str | Path = "data/sample_order_book.csv"):
+    """Build the Dash app, with every filter wired to every view."""
+    import dash
+    import dash_bootstrap_components as dbc
+    from dash import Input, Output, dcc, html
 
-def create_dash_app(data_path: str = "data/processed_supply_chain.csv"):
-    """Create and configure the Dash application."""
-    try:
-        import dash
-        from dash import dcc, html
-        import dash_bootstrap_components as dbc
-        from dash.dependencies import Input, Output
-    except ImportError:
-        logger.error(
-            "Dash not installed. Install with: pip install dash dash-bootstrap-components"
-        )
-        raise
+    frame = engine.load(data_path)
+    grain = classify(frame)
+    logger.info("loaded %s", grain.describe())
 
-    try:
-        from .kpi_engine import compute_overview_kpis
-    except ImportError:  # Supports direct execution: python src/dashboard.py
-        from kpi_engine import compute_overview_kpis
+    markets = ["All", *sorted(frame["Market"].dropna().unique())] \
+        if "Market" in frame.columns else ["All"]
+    modes = ["All", *sorted(frame["Shipping Mode"].dropna().unique())] \
+        if "Shipping Mode" in frame.columns else ["All"]
+    first = frame[engine.ORDER_DATE].min()
+    last = frame[engine.ORDER_DATE].max()
 
-    # Load data
-    df = pd.read_csv(data_path, parse_dates=["order date (DateOrders)"])
+    app = dash.Dash(__name__, external_stylesheets=[dbc.themes.FLATLY],
+                    title="Supply chain analytics")
 
-    # Pre-compute
-    overview_kpis = compute_overview_kpis(df)
+    def dropdown(identifier: str, label: str, options: list[str]):
+        return dbc.Col([
+            html.Label(label, className="small text-muted"),
+            dcc.Dropdown(id=identifier,
+                         options=[{"label": o, "value": o} for o in options],
+                         value="All", clearable=False)], md=3)
 
-    app = dash.Dash(
-        __name__,
-        external_stylesheets=[dbc.themes.FLATLY],
-        title="Supply Chain Analytics",
-    )
+    app.layout = dbc.Container([
+        dbc.Row(dbc.Col([
+            html.H4("Supply chain analytics", className="mt-3 mb-0",
+                    style={"color": INK}),
+            html.Div(id="subtitle", className="small text-muted mb-3")])),
 
-    # ---- Layout ----
-    app.layout = dbc.Container(
-        [
-            dbc.Row(
-                [
-                    dbc.Col(
-                        html.H1(
-                            "Supply Chain Analytics Dashboard",
-                            className="text-primary text-center my-3",
-                        ),
-                        width=12,
-                    ),
-                ]
-            ),
-            # Date range filter
-            dbc.Row(
-                [
-                    dbc.Col(
-                        [
-                            html.Label("Date Range:"),
-                            dcc.DatePickerRange(
-                                id="date-range",
-                                start_date=df["order date (DateOrders)"].min(),
-                                end_date=df["order date (DateOrders)"].max(),
-                                display_format="YYYY-MM-DD",
-                            ),
-                        ],
-                        width=6,
-                    ),
-                    dbc.Col(
-                        [
-                            html.Label("Market:"),
-                            dcc.Dropdown(
-                                id="market-filter",
-                                options=[{"label": "All", "value": "All"}]
-                                + [
-                                    {"label": m, "value": m}
-                                    for m in sorted(df["Market"].unique())
-                                ],
-                                value="All",
-                                clearable=False,
-                            ),
-                        ],
-                        width=3,
-                    ),
-                    dbc.Col(
-                        [
-                            html.Label("Shipping Mode:"),
-                            dcc.Dropdown(
-                                id="shipping-filter",
-                                options=[{"label": "All", "value": "All"}]
-                                + [
-                                    {"label": m, "value": m}
-                                    for m in sorted(df["Shipping Mode"].unique())
-                                ],
-                                value="All",
-                                clearable=False,
-                            ),
-                        ],
-                        width=3,
-                    ),
-                ],
-                className="mb-3",
-            ),
-            # Tabs
-            dbc.Tabs(
-                [
-                    dbc.Tab(
-                        label="Overview",
-                        children=[
-                            dcc.Graph(
-                                id="kpi-cards", figure=create_kpi_cards(overview_kpis)
-                            ),
-                            dbc.Row(
-                                [
-                                    dbc.Col(
-                                        dcc.Graph(
-                                            id="revenue-trend",
-                                            figure=create_revenue_trend(df),
-                                        ),
-                                        width=8,
-                                    ),
-                                    dbc.Col(
-                                        dcc.Graph(
-                                            id="category-bar",
-                                            figure=create_category_bar(df),
-                                        ),
-                                        width=4,
-                                    ),
-                                ]
-                            ),
-                        ],
-                    ),
-                    dbc.Tab(
-                        label="Shipping",
-                        children=[
-                            dbc.Row(
-                                [
-                                    dbc.Col(
-                                        dcc.Graph(
-                                            id="shipping-mode",
-                                            figure=create_shipping_mode_chart(df),
-                                        ),
-                                        width=6,
-                                    ),
-                                    dbc.Col(
-                                        dcc.Graph(
-                                            id="region-chart",
-                                            figure=create_region_map(df),
-                                        ),
-                                        width=6,
-                                    ),
-                                ]
-                            ),
-                            dcc.Graph(
-                                id="delivery-sunburst",
-                                figure=create_delivery_status_sunburst(df),
-                            ),
-                        ],
-                    ),
-                    dbc.Tab(
-                        label="Supplier Analysis",
-                        children=[
-                            html.Div(id="supplier-content"),
-                        ],
-                    ),
-                    dbc.Tab(
-                        label="Inventory",
-                        children=[
-                            html.Div(id="inventory-content"),
-                        ],
-                    ),
-                ]
-            ),
-        ],
-        fluid=True,
-    )
+        dbc.Row([
+            dbc.Col([
+                html.Label("Order date", className="small text-muted"),
+                html.Div(dcc.DatePickerRange(
+                    id="date-range", start_date=first.date(), end_date=last.date(),
+                    min_date_allowed=first.date(), max_date_allowed=last.date(),
+                    display_format="YYYY-MM-DD"))], md=6),
+            dropdown("market-filter", "Market", markets),
+            dropdown("shipping-filter", "Shipping mode", modes),
+        ], className="mb-3 align-items-end"),
+
+        html.Div(id="kpi-row", className="mb-3"),
+
+        dbc.Tabs([
+            dbc.Tab(label="Commercial", children=[
+                dcc.Graph(id="revenue-trend"),
+                dbc.Row([
+                    dbc.Col(dcc.Graph(id="revenue-category"), md=6),
+                    dbc.Col(dcc.Graph(id="revenue-market"), md=6)])]),
+            dbc.Tab(label="Fulfilment", children=[
+                dcc.Graph(id="ontime-trend"),
+                dbc.Row([
+                    dbc.Col(dcc.Graph(id="ontime-mode"), md=6),
+                    dbc.Col(dcc.Graph(id="ontime-region"), md=6)])]),
+            dbc.Tab(label="Sourcing", children=[
+                html.Div(id="sourcing-note", className="small text-muted mt-3"),
+                dcc.Graph(id="sourcing-intervals")]),
+            dbc.Tab(label="Inventory", children=[
+                html.Div(id="inventory-note", className="small text-muted mt-3"),
+                dcc.Graph(id="inventory-scatter")]),
+            dbc.Tab(label="Data", children=[
+                html.Div(id="grain-note", className="small text-muted mt-3"),
+                dcc.Graph(id="grain-panel")]),
+        ]),
+        html.Div(className="text-muted small my-4", children=[
+            "Rates are recomputed inside each filter selection rather than "
+            "averaged across groups. Delivery timing is counted once per "
+            "order; revenue is summed over order lines."]),
+    ], fluid=True, style={"backgroundColor": GROUND, "minHeight": "100vh"})
+
+    def card(title: str, value: str, footnote: str, accent: str = INK):
+        return dbc.Col(dbc.Card(dbc.CardBody([
+            html.Div(title, className="small text-muted"),
+            html.Div(value, style={"fontSize": "1.55rem", "fontWeight": 600,
+                                   "color": accent}),
+            html.Div(footnote, className="small text-muted")]),
+            className="shadow-sm border-0"), md=3, className="mb-2")
+
+    FILTERS = [Input("date-range", "start_date"), Input("date-range", "end_date"),
+               Input("market-filter", "value"), Input("shipping-filter", "value")]
+
+    def selection(start, end, market, mode) -> pd.DataFrame:
+        return engine.apply_filters(frame, start, end, market, mode)
+
+    @app.callback(
+        [Output("subtitle", "children"), Output("kpi-row", "children")], FILTERS)
+    def _headline(start, end, market, mode):
+        selected = selection(start, end, market, mode)
+        if selected.empty:
+            return ("No orders match the current filters.",
+                    dbc.Alert("No orders match the current filters. Widen the "
+                              "date range or clear a dropdown.",
+                              color="secondary", className="border-0"))
+        commercial = engine.commercial_kpis(selected)
+        fulfilment = engine.fulfilment_kpis(selected)
+        orders = commercial.value("orders")
+
+        subtitle = (f"{orders:,} orders and {commercial.value('order_lines'):,} "
+                    f"order lines from {selected[engine.ORDER_DATE].min():%Y-%m-%d} "
+                    f"to {selected[engine.ORDER_DATE].max():%Y-%m-%d}")
+
+        on_time = fulfilment.kpis.get("on_time_rate")
+        cards = dbc.Row([
+            card("Gross revenue", f"${commercial.value('gross_revenue'):,.0f}",
+                 f"over {commercial.value('order_lines'):,} order lines"),
+            card("Orders", f"{orders:,}",
+                 f"{commercial.value('lines_per_order'):.2f} lines per order"),
+            card("Profit margin", f"{commercial.value('profit_margin'):.1%}",
+                 commercial["total_profit"].formula),
+            card("On-time rate",
+                 f"{on_time.value:.1%}" if on_time else "no shipped orders",
+                 f"of {on_time.denominator:,.0f} shipped orders" if on_time else "",
+                 accent=AMBER if on_time and on_time.value < 0.9 else GREEN),
+        ])
+        return subtitle, cards
+
+    @app.callback(
+        [Output("revenue-trend", "figure"), Output("revenue-category", "figure"),
+         Output("revenue-market", "figure")], FILTERS)
+    def _commercial(start, end, market, mode):
+        selected = selection(start, end, market, mode)
+        return (revenue_trend(selected),
+                revenue_by_dimension(selected, "Category Name",
+                                     "Revenue by category"),
+                revenue_by_dimension(selected, "Market", "Revenue by market"))
+
+    @app.callback(
+        [Output("ontime-trend", "figure"), Output("ontime-mode", "figure"),
+         Output("ontime-region", "figure")], FILTERS)
+    def _fulfilment(start, end, market, mode):
+        selected = selection(start, end, market, mode)
+        return (on_time_trend(selected),
+                fulfilment_by_dimension(selected, "Shipping Mode",
+                                        "On-time rate by shipping mode"),
+                fulfilment_by_dimension(selected, "Order Region",
+                                        "On-time rate by region"))
+
+    @app.callback(
+        [Output("sourcing-intervals", "figure"), Output("sourcing-note", "children")],
+        FILTERS)
+    def _sourcing(start, end, market, mode):
+        selected = selection(start, end, market, mode)
+        note = ("The order book has no supplier column. These are departments, "
+                "used as a sourcing proxy, and this is not a supplier "
+                "assessment. ")
+        if not selected.empty:
+            try:
+                verdict = ranking_is_meaningful(group_performance(selected))
+                note += verdict.get("verdict", "")
+            except KeyError:
+                note += "No department column is present."
+        return sourcing_intervals(selected), note
+
+    @app.callback(
+        [Output("inventory-scatter", "figure"), Output("inventory-note", "children")],
+        FILTERS)
+    def _inventory(start, end, market, mode):
+        selected = selection(start, end, market, mode)
+        assumptions = Assumptions()
+        note = ("EOQ, safety stock and reorder point evaluated on demand "
+                "measured over the full calendar including days with no "
+                f"orders. Ordering cost ${assumptions.ordering_cost:,.0f}, "
+                f"holding rate {assumptions.holding_cost_rate:.0%}, service "
+                f"level {assumptions.service_level:.0%}, unit cost taken as "
+                f"{assumptions.cost_to_price_ratio:.0%} of selling price. "
+                "All four are assumptions this data cannot supply.")
+        return inventory_scatter(selected), note
+
+    @app.callback(
+        [Output("grain-panel", "figure"), Output("grain-note", "children")], FILTERS)
+    def _grain(start, end, market, mode):
+        selected = selection(start, end, market, mode)
+        if selected.empty:
+            return _empty("No orders match the current filters"), ""
+        current = classify(selected)
+        note = (f"{current.describe()}. An order-level column summed over item "
+                f"rows is inflated by roughly the lines-per-order figure. This "
+                f"panel measures it for the current selection.")
+        return grain_panel(selected), note
 
     return app
 
 
-# ---------------------------------------------------------------------------
-# CLI
-# ---------------------------------------------------------------------------
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data", type=Path,
+                        default=Path("data/sample_order_book.csv"))
+    parser.add_argument("--port", type=int, default=8050)
+    parser.add_argument("--debug", action="store_true")
+    arguments = parser.parse_args()
+
+    app = create_dash_app(arguments.data)
+    print(f"  dashboard on http://127.0.0.1:{arguments.port}")
+    app.run(debug=arguments.debug, port=arguments.port)
+    return 0
+
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Supply Chain Dashboard")
-    parser.add_argument(
-        "--data",
-        type=str,
-        default="data/processed_supply_chain.csv",
-        help="Path to processed dataset",
-    )
-    parser.add_argument("--port", type=int, default=8050, help="Dashboard port")
-    parser.add_argument("--debug", action="store_true", help="Enable debug mode")
-    args = parser.parse_args()
-
-    app = create_dash_app(args.data)
-    logger.info("Starting dashboard at http://127.0.0.1:%d", args.port)
-    app.run(debug=args.debug, port=args.port)
+    raise SystemExit(main())
