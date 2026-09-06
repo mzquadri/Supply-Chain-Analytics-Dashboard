@@ -1,0 +1,21 @@
+[project]
+name = "supply-chain-analytics-dashboard"
+version = "0.1.0"
+requires-python = ">=3.11"
+
+[tool.ruff]
+line-length = 100
+# CI runs 3.11. Without this, syntax that only parses on a newer interpreter
+# passes locally and fails there.
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "UP", "B", "C4", "SIM", "RUF", "FURB"]
+
+[tool.ruff.lint.per-file-ignores]
+# Puts the repository root on sys.path before importing from it.
+"scripts/generate_figures.py" = ["E402", "C408"]
+# C408 asks for dict literals. Plotly's own API and documentation use dict()
+# for layout and trace options, and matching it keeps these files readable
+# against the library reference.
+"src/dashboard.py" = ["C408"]
