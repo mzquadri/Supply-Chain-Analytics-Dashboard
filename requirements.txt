@@ -1,4 +1,11 @@
 # Supply chain analytics dashboard, dependencies
+#
+# Floors rather than exact pins. The numbers this repository publishes are guarded by
+# results/kpi_audit.json and the drift check in CI, which recomputes them and fails if
+# any of them moves, so a library change is caught loudly rather than absorbed silently.
+# Checked rather than assumed: the committed audit reproduces identically under pandas
+# 3.0.5, numpy 2.4.6 and plotly 7.0, all a major version beyond the floors below. The
+# audit records the versions it was produced under, so a future failure says what moved.
 
 # Analysis
 numpy>=1.24.0

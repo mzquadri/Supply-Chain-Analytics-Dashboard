@@ -1,5 +1,10 @@
 {
-  "generated_utc": "2026-09-06T22:50:23Z",
+  "generated_utc": "2026-09-13T12:30:23Z",
+  "environment": {
+    "python": "3.11.9",
+    "pandas": "3.0.5",
+    "numpy": "2.4.6"
+  },
   "source_rows": 24155,
   "source_orders": 12000,
   "lines_per_order": 2.0129,

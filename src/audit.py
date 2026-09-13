@@ -30,9 +30,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import platform
 from datetime import UTC, datetime
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from . import kpi_engine as engine
@@ -190,6 +192,16 @@ def reconcile(frame: pd.DataFrame) -> dict:
     grain = classify(frame)
     return {
         "generated_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        # What produced these numbers. requirements.txt declares floors rather than
+        # exact pins, so a clone a year from now resolves different versions; when the
+        # recorded audit stops reproducing, this says what changed underneath it. It is
+        # deliberately outside the set of keys the drift check compares, because the
+        # interpreter version is not a property of the result.
+        "environment": {
+            "python": platform.python_version(),
+            "pandas": pd.__version__,
+            "numpy": np.__version__,
+        },
         "source_rows": len(frame),
         "source_orders": grain.orders,
         "lines_per_order": round(grain.lines_per_order, 4),

@@ -122,7 +122,10 @@ def structural_checks() -> list[str]:
     if grain.lines_per_order <= 1.0:
         raise SystemExit("  the fixture no longer produces multi-line orders, "
                          "so it cannot demonstrate the grain error")
-    notes.append(f"  the fixture still produces multi-line orders "
+    # Says which fixture. This check builds its own small book, so its ratio is not
+    # the documented fixture's 2.01 and a reader comparing the two should not have to
+    # wonder whether something drifted.
+    notes.append(f"  the 300-order check fixture still produces multi-line orders "
                  f"({grain.lines_per_order:.2f} per order)")
 
     return notes
