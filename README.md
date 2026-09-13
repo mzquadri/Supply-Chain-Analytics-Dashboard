@@ -287,6 +287,14 @@ which method to deploy.
 download the detector reads whichever grain the published column has; this
 repository has no access to that file and does not claim to know the answer.
 
+The work is small enough to stay on one core. The order book above is about
+31 MB once parsed, applying a filter takes single-digit milliseconds, and
+recomputing every headline KPI takes a fraction of a second. There is no
+GPU-capable library in the dependency list and no reason to add one: pandas,
+Plotly and Dash on a frame this size are not waiting on arithmetic. The row
+count is quoted once, in the data section, where `scripts/check_repository.py`
+checks it.
+
 ## Licence
 
 MIT. See [LICENSE](LICENSE).
