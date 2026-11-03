@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 996 546" role="img" aria-label="One table, three analyses, and two components that are one">
+<title>One table, three analyses, and two components that are one</title>
+<style>
+    :root{--bg:#f7f8fa;--ink:#1c2430;--soft:#5a6675;--line:#c9d1da;--box:#ffffff;--a:#4e9a92}
+    @media(prefers-color-scheme:dark){:root{--bg:#10151c;--ink:#e6ebf2;--soft:#9fb0c2;--line:#3a4654;--box:#18202a;--a:#82c0b8}}
+    text{font-family:Archivo,'Segoe UI',Arial,sans-serif}
+    .t{fill:var(--ink);font-size:13px;font-weight:600}.n{fill:var(--soft);font-size:10.5px}.l{fill:var(--soft);font-size:10px}
+    rect.b{fill:var(--box);stroke:var(--line);stroke-width:1.2}
+    .e{fill:none;stroke:var(--a);stroke-width:1.6;stroke-dasharray:100;stroke-dashoffset:100}
+    .e.f{stroke:var(--soft)}
+    .g{opacity:0;transform-box:fill-box;transform-origin:center}
+    .p{fill:var(--a);opacity:0}
+    @keyframes draw{0%{stroke-dashoffset:100}35%,88%{stroke-dashoffset:0}100%{stroke-dashoffset:100}}
+    @keyframes rise{0%{opacity:0;transform:scale(.9)}14%,90%{opacity:1;transform:none}100%{opacity:0}}
+    @keyframes run{0%{offset-distance:0;opacity:0}5%{opacity:1}30%{opacity:1}36%,100%{offset-distance:100%;opacity:0}}
+    @keyframes lit{0%,100%{stroke:var(--line);stroke-width:1.2}50%{stroke:var(--a);stroke-width:2.6}}
+    .e{animation:draw 9s ease-in-out infinite both;animation-delay:calc(var(--i)*.14s)}
+    .g{animation:rise 9s ease-out infinite both;animation-delay:calc(var(--i)*.14s)}
+    .g rect.b{animation:lit 2.2s ease-in-out 1 both;animation-iteration-count:infinite;animation-delay:calc(var(--i)*.35s)}
+    .p{animation:run 9s linear infinite both;animation-delay:calc(1s + var(--i)*.14s)}
+    @media(prefers-reduced-motion:reduce){.e,.g,.g rect.b{animation:none;opacity:1;stroke-dashoffset:0}.p{display:none}}
+    </style>
+<defs><marker id="a" markerWidth="9" markerHeight="7" refX="8.5" refY="3.5" orient="auto"><path d="M0 0L9 3.5L0 7Z" fill="var(--a)"/></marker></defs>
+<rect width="100%" height="100%" rx="10" fill="var(--bg)"/>
+<g transform="translate(0 30)">
+<text class="t" x="26" y="-8" style="font-size:15px">One table, three analyses, and two components that are one</text>
+<path class="e" d="M 214 177 L 246 177 L 246 65 L 278 65" pathLength="100" marker-end="url(#a)" style="--i:0"/>
+<circle class="p" r="4" style="--i:0;offset-path:path('M 214 177 L 246 177 L 246 65 L 278 65')"/>
+<path class="e" d="M 214 177 L 278 177" pathLength="100" marker-end="url(#a)" style="--i:1"/>
+<circle class="p" r="4" style="--i:1;offset-path:path('M 214 177 L 278 177')"/>
+<path class="e" d="M 214 177 L 246 177 L 246 289 L 278 289" pathLength="100" marker-end="url(#a)" style="--i:2"/>
+<circle class="p" r="4" style="--i:2;offset-path:path('M 214 177 L 246 177 L 246 289 L 278 289')"/>
+<path class="e" d="M 466 289 L 530 289" pathLength="100" marker-end="url(#a)" style="--i:3"/>
+<circle class="p" r="4" style="--i:3;offset-path:path('M 466 289 L 530 289')"/>
+<text class="l" x="482" y="280" text-anchor="middle">demand input</text>
+<path class="e" d="M 466 177 L 498 177 L 498 401 L 530 401" pathLength="100" marker-end="url(#a)" style="--i:4"/>
+<circle class="p" r="4" style="--i:4;offset-path:path('M 466 177 L 498 177 L 498 401 L 530 401')"/>
+<text class="l" x="482" y="168" text-anchor="middle">weights</text>
+<path class="e" d="M 466 65 L 624 65 L 624 177 L 782 177" pathLength="100" marker-end="url(#a)" style="--i:5"/>
+<circle class="p" r="4" style="--i:5;offset-path:path('M 466 65 L 624 65 L 624 177 L 782 177')"/>
+<path class="e" d="M 466 177 L 782 177" pathLength="100" marker-end="url(#a)" style="--i:6"/>
+<circle class="p" r="4" style="--i:6;offset-path:path('M 466 177 L 782 177')"/>
+<path class="e" d="M 718 289 L 750 289 L 750 177 L 782 177" pathLength="100" marker-end="url(#a)" style="--i:7"/>
+<circle class="p" r="4" style="--i:7;offset-path:path('M 718 289 L 750 289 L 750 177 L 782 177')"/>
+<path class="e f" d="M 624 440 L 624 474 L 372 474 L 372 216" pathLength="100" marker-end="url(#a)" style="--i:8"/>
+<circle class="p" r="4" style="--i:8;offset-path:path('M 624 440 L 624 474 L 372 474 L 372 216')"/>
+<text class="l" x="498" y="465" text-anchor="middle">two of five are one signal</text>
+<g class="g" style="--i:0"><rect class="b" x="26" y="138" width="188" height="78" rx="6"/><text class="t" x="40" y="164">Order table</text>
+<text class="n" x="40" y="184">Schema validated and every</text>
+<text class="n" x="40" y="197">column profiled before use.</text>
+</g>
+<g class="g" style="--i:1"><rect class="b" x="278" y="26" width="188" height="78" rx="6"/><text class="t" x="292" y="52">KPI engine</text>
+<text class="n" x="292" y="72">Overview, shipping and</text>
+<text class="n" x="292" y="85">financial views over the same…</text>
+</g>
+<g class="g" style="--i:2"><rect class="b" x="278" y="138" width="188" height="78" rx="6"/><text class="t" x="292" y="164">Supplier scorecard</text>
+<text class="n" x="292" y="184">Five components, min-max</text>
+<text class="n" x="292" y="197">normalised, combined by…</text>
+</g>
+<g class="g" style="--i:3"><rect class="b" x="278" y="250" width="188" height="78" rx="6"/><text class="t" x="292" y="276">Demand forecast</text>
+<text class="n" x="292" y="296">Chronological holdout,</text>
+<text class="n" x="292" y="309">measured against naive…</text>
+</g>
+<g class="g" style="--i:4"><rect class="b" x="530" y="250" width="188" height="78" rx="6"/><text class="t" x="544" y="276">Inventory policy</text>
+<text class="n" x="544" y="296">EOQ, safety stock and reorder</text>
+<text class="n" x="544" y="309">point at a service level.</text>
+</g>
+<g class="g" style="--i:5"><rect class="b" x="530" y="362" width="188" height="78" rx="6"/><text class="t" x="544" y="388">Weighting audit</text>
+<text class="n" x="544" y="408">Reads the weights against the</text>
+<text class="n" x="544" y="421">functions they weight.</text>
+</g>
+<g class="g" style="--i:6"><rect class="b" x="782" y="138" width="188" height="78" rx="6"/><text class="t" x="796" y="164">Dashboard</text>
+<text class="n" x="796" y="184">Publishes no business metric;</text>
+<text class="n" x="796" y="197">the repository versions code…</text>
+</g>
+</g></svg>

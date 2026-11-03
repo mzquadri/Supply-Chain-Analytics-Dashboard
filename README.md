@@ -1,5 +1,15 @@
 # Supply chain analytics, and the column grain that broke three KPIs
 
+<!-- project-story:start -->
+<p align="center"><img src="docs/assets/architecture-animated.svg" alt="Animated architecture diagram of this project" width="100%"></p>
+
+| Problem | Why it mattered | Result |
+|---|---|---|
+| Five score components look like five opinions. | Two of them read the same underlying signal. | **55%** of the supplier score is one signal counted twice |
+
+[See it animated on mzquadri.de](https://mzquadri.de/work/supply-chain)
+<!-- project-story:end -->
+
 A Plotly Dash application over an order book: revenue and margin, delivery
 performance, sourcing-group comparison, and the classical inventory formulas.
 
